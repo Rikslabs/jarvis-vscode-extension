@@ -1,0 +1,119 @@
+{
+  "name": "jarvis-vscode-extension",
+  "displayName": "JARVIS",
+  "description": "NightCode Local Intelligence — Developer Preview",
+  "version": "0.4.0",
+  "publisher": "NightCode",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Chat",
+    "Other"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "jarvis-sidebar",
+          "title": "JARVIS",
+          "icon": "media/jarvis.svg"
+        }
+      ]
+    },
+    "views": {
+      "jarvis-sidebar": [
+        {
+          "type": "webview",
+          "id": "jarvis.chat",
+          "name": "JARVIS"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "jarvis.open",
+        "title": "JARVIS: Open"
+      },
+      {
+        "command": "jarvis.newMission",
+        "title": "JARVIS: New Mission"
+      },
+      {
+        "command": "jarvis.explainCurrentFile",
+        "title": "JARVIS: Explain Current File"
+      },
+      {
+        "command": "jarvis.explainSelection",
+        "title": "JARVIS: Explain Selection"
+      },
+      {
+        "command": "jarvis.searchRepository",
+        "title": "JARVIS: Search Repository"
+      },
+      {
+        "command": "jarvis.planMission",
+        "title": "JARVIS: Plan Mission"
+      },
+      {
+        "command": "jarvis.previewProposedChanges",
+        "title": "JARVIS: Preview Proposed Changes"
+      },
+      {
+        "command": "jarvis.applyProposedChanges",
+        "title": "JARVIS: Apply Proposed Changes"
+      },
+      {
+        "command": "jarvis.cancelMission",
+        "title": "JARVIS: Cancel Mission"
+      },
+      {
+        "command": "jarvis.verifyWorkspace",
+        "title": "JARVIS: Verify Workspace"
+      },
+      {
+        "command": "jarvis.verifyCurrentMission",
+        "title": "JARVIS: Verify Current Mission"
+      },
+      {
+        "command": "jarvis.showVerificationReport",
+        "title": "JARVIS: Show Verification Report"
+      }
+    ],
+    "configuration": {
+      "title": "JARVIS",
+      "properties": {
+        "jarvis.ollamaUrl": {
+          "type": "string",
+          "default": "http://localhost:11434",
+          "description": "Ollama server URL"
+        },
+        "jarvis.ollamaModel": {
+          "type": "string",
+          "default": "qwen2.5-coder:7b",
+          "description": "Ollama model to use for chat"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "lint": "tsc --noEmit --pretty",
+    "package": "npx @vscode/vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^5.3.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NightCode/JARVIS"
+  }
+}
