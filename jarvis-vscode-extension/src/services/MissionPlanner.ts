@@ -10,6 +10,7 @@ import {
   PlannedFileAction,
   PlannedFileChange,
 } from '../types/mission';
+import type { EngineeringReasoningReport } from '../types/engineeringReasoning';
 
 export interface MissionPlanningInput {
   userRequest: string;
@@ -17,6 +18,7 @@ export interface MissionPlanningInput {
   activeFile: ActiveFileContext | null;
   selectedText: SelectedCodeContext | null;
   relevantSearchResults: WorkspaceSearchResult[];
+  engineeringReasoning?: EngineeringReasoningReport;
 }
 
 type PathValidator = (relativePath: string, userRequest: string) => void;
@@ -123,6 +125,9 @@ ${input.userRequest}
 
 Repository context:
 ${input.repositoryContext}
+
+Engineering reasoning (advisory; validate it against repository context):
+${input.engineeringReasoning ? JSON.stringify(input.engineeringReasoning, null, 2) : 'Not available'}
 
 Active file: ${activeFile}
 Selected text: ${selection}

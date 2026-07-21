@@ -2,11 +2,13 @@
 
 ## Supported version
 
-JARVIS v0.4.0 is the currently supported release.
+JARVIS v0.6.0 is the currently supported release.
 
 ## Security model
 
 JARVIS uses a local Ollama endpoint for model requests. Repository context sent to the model remains subject to the configured local Ollama service and model.
+
+Engineering reasoning is deterministic and read-only. The reasoner consumes bounded in-memory repository context, cannot modify files or execute processes, and provides advisory input to the existing validated planner. It cannot approve or apply its own recommendations.
 
 Safe editing is preview-first:
 
@@ -34,8 +36,10 @@ Ollama output and user prompts cannot create verification commands. Verification
 - JARVIS does not implement internet access or telemetry.
 - JARVIS does not read environment-variable values for prompts.
 - Full verification logs remain in the local VS Code output channel.
+- Persistent mission history contains only bounded summaries and metadata.
+- Mission history excludes source files, selections, raw prompts, model responses, and verification logs.
+- Secret-like values are redacted before mission summaries are stored.
 
 ## Reporting a vulnerability
 
 Report vulnerabilities privately to the project maintainers. Include the affected version, reproduction steps, expected impact, and any suggested mitigation. Avoid including real credentials, private keys, or other secrets in reports.
-

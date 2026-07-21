@@ -21,10 +21,18 @@ VS Code Commands and Chat Webview
                  - local health checks
                  - streaming chat requests
 
-Mission Commands
+Engineering Mission Commands
       |
       v
-MissionController
+EngineeringAgent
+  |-- RepositoryContextService
+  |     - bounded mission context
+  |
+  |-- EngineeringReasoner
+  |     - deterministic intent and impact analysis
+  |     - dependency, architecture, complexity, and risk assessment
+  |     - advisory implementation recommendations
+  |
   |-- MissionPlanner
   |     - structured JSON edit plans
   |     - plan and path validation
@@ -35,12 +43,18 @@ MissionController
   |     - in-memory diff previews
   |     - approved WorkspaceEdit application
   |
-  +-- VerificationService
+  |-- VerificationService
         - project-aware check selection
         - whitelisted process execution
         - timeout and output capture
         - concise and full reports
+  |
+  +-- MissionMemoryService
+        - sanitized mission summaries
+        - bounded globalState persistence
 ```
+
+`MissionController` remains as a compatibility facade for commands introduced in v0.3 and v0.4. It delegates orchestration to `EngineeringAgent` and has no independent workflow state.
 
 ## Chat flow
 
@@ -48,14 +62,17 @@ Normal chat builds a system prompt and bounded repository context, appends conve
 
 ## Mission flow
 
-1. The user explicitly requests mission planning.
-2. `MissionPlanner` asks Ollama for a structured plan and validates it.
-3. `SafeEditService` generates complete proposed file contents.
-4. Proposed contents are exposed through an in-memory content provider and opened with `vscode.diff`.
-5. A modal dialog requests explicit approval.
-6. Approved changes are revalidated and submitted as a `WorkspaceEdit`.
-7. Approved target documents are saved.
-8. `VerificationService` runs applicable whitelisted checks and produces the mission report.
+1. The user explicitly starts or plans an engineering mission.
+2. `EngineeringAgent` assigns a unique mission ID and collects repository context.
+3. `EngineeringReasoner` performs deterministic, read-only intent, dependency, architecture, impact, complexity, and risk analysis.
+4. `MissionPlanner` receives the reasoning as advisory context, asks Ollama for a structured plan, and validates it.
+5. `SafeEditService` generates complete proposed file contents.
+6. Proposed contents are exposed through an in-memory content provider and opened with `vscode.diff`.
+7. A modal dialog requests explicit approval.
+8. Approved changes are revalidated and submitted as a `WorkspaceEdit`.
+9. Approved target documents are saved.
+10. `VerificationService` runs applicable whitelisted checks.
+11. `EngineeringAgent` produces the final report and stores a sanitized summary through `MissionMemoryService`.
 
 ## State model
 
@@ -63,26 +80,27 @@ The in-memory mission states are:
 
 ```text
 idle
+collecting_context
 planning
 planned
 generating_changes
 preview_ready
 awaiting_approval
 applying
-completed
 verifying
 verified
+completed
 verification_failed
 cancelled
 error
 ```
 
-Mission and proposal data are not persisted across extension reloads.
+Source context, plans, proposals, and raw prompts are not persisted across extension reloads. Only bounded and sanitized final mission summaries are retained.
 
 ## Trust boundaries
 
 - Ollama may propose plans and file contents but cannot approve changes or select executable verification commands.
+- The reasoner operates only on collected in-memory context and cannot write files or execute commands.
 - Repository paths are normalized, workspace-bound, and revalidated before preview and apply.
 - Only the user can approve a `WorkspaceEdit`.
 - Verification commands come from fixed internal descriptors and never from prompts.
-

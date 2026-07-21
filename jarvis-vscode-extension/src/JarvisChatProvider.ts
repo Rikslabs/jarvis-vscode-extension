@@ -30,6 +30,16 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     this._postMessage({ type: 'addMessage', message });
   }
 
+  public showMissionProgress(content: string): void {
+    const message: ChatMessage = {
+      id: Date.now().toString(),
+      role: 'assistant',
+      content,
+      timestamp: Date.now(),
+    };
+    this._postMessage({ type: 'addMessage', message });
+  }
+
   public showMissionError(error: unknown): void {
     const message = error instanceof Error ? error.message : 'An unknown mission error occurred';
     this._postMessage({ type: 'streamError', error: message });

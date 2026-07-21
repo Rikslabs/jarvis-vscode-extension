@@ -164,10 +164,11 @@ export class RepositoryContextService {
 
   async buildRepositoryContext(
     userPrompt: string,
-    providedSearchResults?: WorkspaceSearchResult[]
+    providedSearchResults?: WorkspaceSearchResult[],
+    providedWorkspace?: WorkspaceInfo
   ): Promise<string> {
     const [workspace, activeFile] = await Promise.all([
-      this.getWorkspaceInfo(),
+      providedWorkspace ?? this.getWorkspaceInfo(),
       Promise.resolve(this.getActiveFile()),
     ]);
     const selection = this.getSelectedCode();

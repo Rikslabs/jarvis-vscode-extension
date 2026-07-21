@@ -2,6 +2,41 @@
 
 All notable changes to JARVIS are documented in this file. This project follows the principles of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses semantic versioning.
 
+## 0.6.0 - 2026-07-21
+
+### Added
+
+- Deterministic `EngineeringReasoner` analysis before every engineering mission plan.
+- Dedicated intent, dependency, architecture, risk, complexity, and recommendation analysis.
+- Structured reasoning reports with analyzed files, repository impact, confidence, and implementation guidance.
+- Focused tests for deterministic structured reasoning and missions without an active file.
+
+### Security
+
+- Reasoning components are read-only and have no file-write, process-execution, approval, or autonomous-action capabilities.
+- Existing preview, explicit approval, workspace-bound path validation, safe apply, and verification safeguards remain unchanged.
+
+## 0.5.0 - 2026-07-21
+
+### Added
+
+- `EngineeringAgent` as the single orchestration layer for context collection, planning, proposal generation, preview, approval, safe apply, verification, and reporting.
+- Strict engineering mission state machine with validated transitions.
+- Persistent, bounded, and sanitized mission summary history.
+- `JARVIS: Run Engineering Mission`, `JARVIS: Show Mission History`, and `JARVIS: Clear Mission History` commands.
+- Focused orchestration, state-transition, failure-path, persistence, retention, and secret-redaction tests.
+
+### Changed
+
+- `MissionController` is now a compatibility facade over `EngineeringAgent` for existing mission and verification commands.
+- Mission progress is displayed in chat without adding progress messages to Ollama conversation history.
+
+### Security
+
+- Mission memory excludes source content, raw prompts, raw model responses, and raw verification logs.
+- Secret-like values are redacted before mission summaries are persisted.
+- Existing safe-edit approval and verification-command restrictions remain enforced by their owning services.
+
 ## 0.4.0 - 2026-07-21
 
 ### Added
@@ -65,4 +100,3 @@ All notable changes to JARVIS are documented in this file. This project follows 
 - Local Ollama integration with configurable URL and model.
 - Streaming chat responses and in-memory conversation history.
 - JARVIS activity-bar view, health status, new-mission flow, and basic commands.
-

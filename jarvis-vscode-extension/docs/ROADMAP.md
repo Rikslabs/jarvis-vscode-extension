@@ -31,9 +31,23 @@
 - Five-minute timeout handling
 - Concise chat reports and complete output logs
 
+### v0.5.0 — Engineering Agent
+
+- Central engineering workflow orchestration
+- Strict mission state transitions
+- Structured final mission reports
+- Sanitized and bounded mission history
+- Focused orchestration and memory tests
+
+### v0.6.0 — Engineering Reasoner
+
+- Deterministic analysis before mission planning
+- Intent, dependency, architecture, impact, complexity, and risk assessment
+- Structured recommendations supplied to the existing mission planner
+- Read-only reasoning with no autonomous execution
+
 ## Not currently implemented
 
 The current release does not include Git commits, autonomous repair retries, terminal-agent behavior, internet access, package installation, application launching, file deletion, or rollback files. VS Code undo provides edit recovery.
 
 No later release scope is committed in this document.
-

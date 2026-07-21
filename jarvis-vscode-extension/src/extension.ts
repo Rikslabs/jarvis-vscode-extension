@@ -2,12 +2,34 @@ import * as vscode from 'vscode';
 import { JarvisChatProvider } from './JarvisChatProvider';
 import { MissionController } from './services/MissionController';
 import { RepositoryContextService } from './services/RepositoryContextService';
+import { EngineeringAgent } from './agents/EngineeringAgent';
 
 export function activate(context: vscode.ExtensionContext): void {
   // Register the webview sidebar provider
   const provider = new JarvisChatProvider(context.extensionUri);
-  const missionController = new MissionController(new RepositoryContextService());
+  const engineeringAgent = EngineeringAgent.create(
+    context,
+    new RepositoryContextService()
+  );
+  const missionController = new MissionController(engineeringAgent);
   context.subscriptions.push(missionController);
+  context.subscriptions.push(
+    engineeringAgent.onDidEvent((event) => {
+      if (
+        event.type === 'progress' ||
+        (event.type === 'state_changed' && [
+          'collecting_context',
+          'planning',
+          'generating_changes',
+          'awaiting_approval',
+          'applying',
+          'verifying',
+        ].includes(event.state))
+      ) {
+        provider.showMissionProgress(event.message);
+      }
+    })
+  );
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(
       JarvisChatProvider.viewType,
@@ -32,6 +54,36 @@ export function activate(context: vscode.ExtensionContext): void {
       provider.showMissionError(error);
     }
   };
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('jarvis.runEngineeringMission', async () => {
+      const objective = await vscode.window.showInputBox({
+        prompt: 'Describe the engineering mission',
+        placeHolder: 'What should JARVIS plan, preview, and verify?',
+        ignoreFocusOut: true,
+      });
+      if (objective?.trim()) {
+        await runMissionCommand(() => engineeringAgent.runMission(objective));
+      }
+    }),
+    vscode.commands.registerCommand('jarvis.showMissionHistory', () =>
+      runMissionCommand(() => engineeringAgent.formatMissionHistory())
+    ),
+    vscode.commands.registerCommand('jarvis.clearMissionHistory', async () => {
+      const choice = await vscode.window.showWarningMessage(
+        'Clear all stored JARVIS mission summaries?',
+        { modal: true },
+        'Clear History',
+        'Cancel'
+      );
+      if (choice === 'Clear History') {
+        await runMissionCommand(async () => {
+          await engineeringAgent.clearMissionHistory();
+          return 'Mission history cleared.';
+        });
+      }
+    })
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand('jarvis.verifyWorkspace', () =>

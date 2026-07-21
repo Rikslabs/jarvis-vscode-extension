@@ -1,25 +1,42 @@
 # JARVIS — VS Code Extension
 
-**NightCode Local Intelligence — Developer Preview**
+**NightCode Local Intelligence — Engineering Agent**
 
-JARVIS is a local-first coding assistant for VS Code. It runs entirely on your machine using Ollama, with no cloud dependencies.
+JARVIS is a local-first engineering assistant for VS Code. It uses a locally configured Ollama service for chat and model-assisted planning while keeping edit approval and verification under explicit extension controls.
+
+Engineering missions begin with deterministic, read-only reasoning that classifies intent, evaluates dependencies and architecture, estimates impact, complexity, and risk, and recommends a strategy before the existing mission planner runs.
 
 ## Requirements
 
 - [Ollama](https://ollama.com) installed and running
-- A compatible coding model installed (e.g., `qwen2.5-coder:7b`)
+- A compatible coding model installed, such as `qwen2.5-coder:7b`
 
 ## Features
 
-- **Activity Bar Icon** — Click the JARVIS icon in the Activity Bar to open the sidebar
-- **Local AI Chat** — Ask questions about your code; responses stream in real-time
-- **Workspace Awareness** — JARVIS knows which workspace is open
-- **New Mission** — Clear the conversation and start fresh
+- **Streaming local chat** — Ask questions through the JARVIS sidebar using Ollama.
+- **Repository intelligence** — Inspect the active file, selection, workspace, frameworks, and bounded search results.
+- **Engineering missions** — Plan changes, generate proposals, preview diffs, and wait for explicit approval.
+- **Safe editing** — Validate workspace paths and file conflicts before applying a VS Code `WorkspaceEdit`.
+- **Verification engine** — Run applicable whitelisted build, test, TypeScript, or Python checks after approved edits.
+- **Mission memory** — Retain a configurable number of sanitized mission summaries without source files or raw prompts.
 
 ## Commands
 
-- `JARVIS: Open` — Open the JARVIS sidebar
-- `JARVIS: New Mission` — Start a new conversation
+- `JARVIS: Open`
+- `JARVIS: New Mission`
+- `JARVIS: Explain Current File`
+- `JARVIS: Explain Selection`
+- `JARVIS: Search Repository`
+- `JARVIS: Plan Mission`
+- `JARVIS: Preview Proposed Changes`
+- `JARVIS: Apply Proposed Changes`
+- `JARVIS: Cancel Mission`
+- `JARVIS: Verify Workspace`
+- `JARVIS: Verify Current Mission`
+- `JARVIS: Show Verification Report`
+- `JARVIS: Run Engineering Mission`
+- `JARVIS: Show Mission History`
+- `JARVIS: Clear Mission History`
 
 ## Settings
 
@@ -27,9 +44,12 @@ JARVIS is a local-first coding assistant for VS Code. It runs entirely on your m
 |---------|---------|-------------|
 | `jarvis.ollamaUrl` | `http://localhost:11434` | Ollama server URL |
 | `jarvis.ollamaModel` | `qwen2.5-coder:7b` | Ollama model to use |
+| `jarvis.missionHistoryLimit` | `20` | Sanitized mission summaries to retain |
 
-## Known Limitations
+## Known limitations
 
-- Conversation-only: no file editing or terminal execution
-- No persistent chat history across VS Code restarts
-- Requires Ollama to be running locally
+- File deletion and automatic directory creation are not supported.
+- Verification is limited to the internal command whitelist.
+- JARVIS does not install packages, commit to Git, launch applications, or retry failures autonomously.
+- Chat history is not persisted across VS Code restarts.
+- Ollama must be running locally for model-backed features.

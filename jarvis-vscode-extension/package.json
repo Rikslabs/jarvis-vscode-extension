@@ -2,7 +2,7 @@
   "name": "jarvis-vscode-extension",
   "displayName": "JARVIS",
   "description": "NightCode Local Intelligence — Developer Preview",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "publisher": "NightCode",
   "license": "MIT",
   "engines": {
@@ -81,6 +81,18 @@
       {
         "command": "jarvis.showVerificationReport",
         "title": "JARVIS: Show Verification Report"
+      },
+      {
+        "command": "jarvis.runEngineeringMission",
+        "title": "JARVIS: Run Engineering Mission"
+      },
+      {
+        "command": "jarvis.showMissionHistory",
+        "title": "JARVIS: Show Mission History"
+      },
+      {
+        "command": "jarvis.clearMissionHistory",
+        "title": "JARVIS: Clear Mission History"
       }
     ],
     "configuration": {
@@ -95,6 +107,13 @@
           "type": "string",
           "default": "qwen2.5-coder:7b",
           "description": "Ollama model to use for chat"
+        },
+        "jarvis.missionHistoryLimit": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum number of sanitized engineering mission summaries to retain"
         }
       }
     }
@@ -104,6 +123,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "tsc --noEmit --pretty",
+    "test": "npm run compile && node --test tests/*.test.cjs",
     "package": "npx @vscode/vsce package"
   },
   "devDependencies": {
