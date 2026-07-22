@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { PromptSecurityService } from '../security/PromptSecurityService';
 
 export interface ActiveFileContext {
   filename: string;
@@ -30,6 +31,14 @@ export interface WorkspaceSearchResult {
   preview: string;
 }
 
+export interface ModelRepositoryContext {
+  repositoryContext: string;
+  activeFile: ActiveFileContext | null;
+  selectedText: SelectedCodeContext | null;
+  relevantSearchResults: WorkspaceSearchResult[];
+  warnings: string[];
+}
+
 interface TextSearchMatchLike {
   uri: vscode.Uri;
   ranges: vscode.Range | vscode.Range[];
@@ -39,7 +48,7 @@ interface TextSearchMatchLike {
 interface WorkspaceTextSearchApi {
   findTextInFiles(
     query: { pattern: string; isCaseSensitive?: boolean },
-    options: { include?: string; exclude?: string; maxResults?: number },
+    options: { include?: vscode.GlobPattern; exclude?: vscode.GlobPattern; maxResults?: number },
     callback: (result: TextSearchMatchLike) => void
   ): Thenable<unknown>;
 }
@@ -49,7 +58,17 @@ const SELECTION_LINE_LIMIT = 300;
 const SEARCH_RESULT_LIMIT = 20;
 const SEARCH_EXCLUDE = '**/{node_modules,.git,out,dist,build,.next,coverage}/**';
 
+export function getAuthoritativeWorkspaceFolder(): vscode.WorkspaceFolder | undefined {
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  return (
+    (activeUri && vscode.workspace.getWorkspaceFolder(activeUri)) ||
+    vscode.workspace.workspaceFolders?.[0]
+  );
+}
+
 export class RepositoryContextService {
+  constructor(private readonly promptSecurity = new PromptSecurityService()) {}
+
   getActiveFile(): ActiveFileContext | null {
     const document = vscode.window.activeTextEditor?.document;
     if (!document || document.uri.scheme !== 'file') {
@@ -78,7 +97,7 @@ export class RepositoryContextService {
   }
 
   async getWorkspaceInfo(): Promise<WorkspaceInfo> {
-    const workspaceFolder = this.getCurrentWorkspaceFolder();
+    const workspaceFolder = getAuthoritativeWorkspaceFolder();
     if (!workspaceFolder) {
       return {
         root: null,
@@ -110,7 +129,8 @@ export class RepositoryContextService {
 
   async searchWorkspace(query: string): Promise<WorkspaceSearchResult[]> {
     const normalizedQuery = query.trim();
-    if (!normalizedQuery) {
+    const workspaceFolder = getAuthoritativeWorkspaceFolder();
+    if (!normalizedQuery || !workspaceFolder) {
       return [];
     }
 
@@ -120,8 +140,8 @@ export class RepositoryContextService {
 
     if (filenameQuery) {
       const files = await vscode.workspace.findFiles(
-        `**/*${filenameQuery}*`,
-        SEARCH_EXCLUDE,
+        this.pattern(workspaceFolder.uri, `**/*${filenameQuery}*`),
+        this.pattern(workspaceFolder.uri, SEARCH_EXCLUDE),
         SEARCH_RESULT_LIMIT
       );
       for (const uri of files) {
@@ -139,7 +159,11 @@ export class RepositoryContextService {
     if (typeof workspaceApi.findTextInFiles === 'function') {
       await workspaceApi.findTextInFiles(
         { pattern: normalizedQuery, isCaseSensitive: false },
-        { exclude: SEARCH_EXCLUDE, maxResults: SEARCH_RESULT_LIMIT },
+        {
+          include: this.pattern(workspaceFolder.uri, '**/*'),
+          exclude: this.pattern(workspaceFolder.uri, SEARCH_EXCLUDE),
+          maxResults: SEARCH_RESULT_LIMIT,
+        },
         (match) => {
           if (results.length >= SEARCH_RESULT_LIMIT) {
             return;
@@ -156,7 +180,7 @@ export class RepositoryContextService {
         }
       );
     } else {
-      await this.searchTextFallback(normalizedQuery, results, seen);
+      await this.searchTextFallback(workspaceFolder.uri, normalizedQuery, results, seen);
     }
 
     return results.slice(0, SEARCH_RESULT_LIMIT);
@@ -167,6 +191,18 @@ export class RepositoryContextService {
     providedSearchResults?: WorkspaceSearchResult[],
     providedWorkspace?: WorkspaceInfo
   ): Promise<string> {
+    return (await this.getModelContext(
+      userPrompt,
+      providedSearchResults,
+      providedWorkspace
+    )).repositoryContext;
+  }
+
+  async getModelContext(
+    userPrompt: string,
+    providedSearchResults?: WorkspaceSearchResult[],
+    providedWorkspace?: WorkspaceInfo
+  ): Promise<ModelRepositoryContext> {
     const [workspace, activeFile] = await Promise.all([
       providedWorkspace ?? this.getWorkspaceInfo(),
       Promise.resolve(this.getActiveFile()),
@@ -174,6 +210,23 @@ export class RepositoryContextService {
     const selection = this.getSelectedCode();
     const searchResults =
       providedSearchResults ?? (await this.getRelevantSearchResults(userPrompt));
+    const safeActive = this.promptSecurity.sanitizeActiveFile(activeFile, {
+      maxLines: FILE_LINE_LIMIT,
+      maxBytes: 200_000,
+    });
+    const safeSelection = this.promptSecurity.sanitizeSelectedText(
+      selection,
+      activeFile?.absolutePath,
+      { maxLines: SELECTION_LINE_LIMIT, maxBytes: 100_000 }
+    );
+    const safeSearch = this.promptSecurity.sanitizeSearchResults(
+      searchResults.slice(0, SEARCH_RESULT_LIMIT)
+    );
+    const warnings = [...new Set([
+      ...safeActive.warnings,
+      ...safeSelection.warnings,
+      ...safeSearch.warnings,
+    ])];
 
     const sections = [
       'Repository Context',
@@ -186,36 +239,38 @@ export class RepositoryContextService {
       `Frameworks/Languages: ${workspace.frameworks.join(', ') || 'Not detected'}`,
     ];
 
-    if (activeFile) {
+    if (safeActive.value) {
       sections.push(
         '',
-        `Active File: ${activeFile.filename}`,
-        `Active File Path: ${activeFile.absolutePath}`,
-        `Language: ${activeFile.language}`
+        `Active File: ${safeActive.value.filename}`,
+        `Active File Path: ${safeActive.value.absolutePath}`,
+        `Language: ${safeActive.value.language}`
       );
+    } else if (activeFile) {
+      sections.push('', `Active File: ${activeFile.filename}`, 'Current File: [OMITTED BY CONTEXT SECURITY]');
     } else {
       sections.push('', 'Active File: None');
     }
 
-    if (selection) {
+    if (safeSelection.value) {
       sections.push(
         '',
-        `Selected: Lines ${selection.startLine}-${selection.endLine}`,
-        this.limitLines(selection.text, SELECTION_LINE_LIMIT)
+        `Selected: Lines ${safeSelection.value.startLine}-${safeSelection.value.endLine}`,
+        safeSelection.value.text
       );
     }
 
-    if (activeFile) {
+    if (safeActive.value) {
       sections.push(
         '',
         'Current File:',
-        this.limitLines(activeFile.contents, FILE_LINE_LIMIT)
+        safeActive.value.contents
       );
     }
 
-    if (searchResults.length > 0) {
+    if (safeSearch.value.length > 0) {
       sections.push('', 'Relevant Search Results:');
-      for (const result of searchResults) {
+      for (const result of safeSearch.value) {
         const location = result.matchingLine
           ? `${result.path}:${result.matchingLine}`
           : result.path;
@@ -223,22 +278,27 @@ export class RepositoryContextService {
       }
     }
 
+    if (warnings.length > 0) {
+      sections.push('', 'Context Security Warnings:', ...warnings.map((warning) => `- ${warning}`));
+    }
+
     sections.push('-------------------------');
-    return sections.join('\n');
+    const repositoryContext = this.promptSecurity.sanitizeRepositoryContext(
+      sections.join('\n')
+    );
+    return {
+      repositoryContext: repositoryContext.value,
+      activeFile: safeActive.value as ActiveFileContext | null,
+      selectedText: safeSelection.value as SelectedCodeContext | null,
+      relevantSearchResults: safeSearch.value as WorkspaceSearchResult[],
+      warnings: [...new Set([...warnings, ...repositoryContext.warnings])],
+    };
   }
 
   async getRelevantSearchResults(prompt: string): Promise<WorkspaceSearchResult[]> {
     return this.needsSearch(prompt)
       ? this.searchWorkspace(this.extractSearchQuery(prompt))
       : [];
-  }
-
-  private getCurrentWorkspaceFolder(): vscode.WorkspaceFolder | undefined {
-    const activeUri = vscode.window.activeTextEditor?.document.uri;
-    return (
-      (activeUri && vscode.workspace.getWorkspaceFolder(activeUri)) ||
-      vscode.workspace.workspaceFolders?.[0]
-    );
   }
 
   private async getTopLevelFolders(root: vscode.Uri): Promise<string[]> {
@@ -285,7 +345,7 @@ export class RepositoryContextService {
     for (const [file, manager] of candidates) {
       if (
         (await this.exists(vscode.Uri.joinPath(root, file))) ||
-        (await this.hasFile(`**/${file}`))
+        (await this.hasFile(root, `**/${file}`))
       ) {
         return manager;
       }
@@ -296,8 +356,8 @@ export class RepositoryContextService {
   private async detectFrameworks(root: vscode.Uri): Promise<string[]> {
     const detected = new Set<string>();
     const packageFiles = await vscode.workspace.findFiles(
-      '**/package.json',
-      SEARCH_EXCLUDE,
+      this.pattern(root, '**/package.json'),
+      this.pattern(root, SEARCH_EXCLUDE),
       20
     );
     for (const packageFile of packageFiles) {
@@ -326,29 +386,35 @@ export class RepositoryContextService {
     }
 
     const pythonMetadataFiles = await vscode.workspace.findFiles(
-      '**/{requirements.txt,pyproject.toml,Pipfile}',
-      SEARCH_EXCLUDE,
+      this.pattern(root, '**/{requirements.txt,pyproject.toml,Pipfile}'),
+      this.pattern(root, SEARCH_EXCLUDE),
       20
     );
     const pythonMetadataParts = await Promise.all(
       pythonMetadataFiles.map((uri) => this.readText(uri))
     );
     const pythonMetadata = pythonMetadataParts.filter(Boolean).join('\n');
-    if (pythonMetadata || (await this.hasFile('**/*.py'))) {
+    if (pythonMetadata || (await this.hasFile(root, '**/*.py'))) {
       detected.add('Python');
       if (/fastapi/i.test(pythonMetadata)) detected.add('FastAPI');
     }
-    if (await this.hasFile('**/*.csproj')) detected.add('C#');
-    if ((await this.exists(vscode.Uri.joinPath(root, 'Cargo.toml'))) || (await this.hasFile('**/*.rs'))) detected.add('Rust');
-    if ((await this.exists(vscode.Uri.joinPath(root, 'go.mod'))) || (await this.hasFile('**/*.go'))) detected.add('Go');
-    if (!detected.has('TypeScript') && (await this.hasFile('**/*.{ts,tsx}'))) detected.add('TypeScript');
-    if (!detected.has('JavaScript') && (await this.hasFile('**/*.{js,jsx,mjs,cjs}'))) detected.add('JavaScript');
+    if (await this.hasFile(root, '**/*.csproj')) detected.add('C#');
+    if ((await this.exists(vscode.Uri.joinPath(root, 'Cargo.toml'))) || (await this.hasFile(root, '**/*.rs'))) detected.add('Rust');
+    if ((await this.exists(vscode.Uri.joinPath(root, 'go.mod'))) || (await this.hasFile(root, '**/*.go'))) detected.add('Go');
+    if (!detected.has('TypeScript') && (await this.hasFile(root, '**/*.{ts,tsx}'))) detected.add('TypeScript');
+    if (!detected.has('JavaScript') && (await this.hasFile(root, '**/*.{js,jsx,mjs,cjs}'))) detected.add('JavaScript');
 
     return [...detected];
   }
 
-  private async hasFile(pattern: string): Promise<boolean> {
-    return (await vscode.workspace.findFiles(pattern, SEARCH_EXCLUDE, 1)).length > 0;
+  private async hasFile(root: vscode.Uri, pattern: string): Promise<boolean> {
+    return (
+      await vscode.workspace.findFiles(
+        this.pattern(root, pattern),
+        this.pattern(root, SEARCH_EXCLUDE),
+        1
+      )
+    ).length > 0;
   }
 
   private async readText(uri: vscode.Uri): Promise<string | null> {
@@ -387,11 +453,16 @@ export class RepositoryContextService {
   }
 
   private async searchTextFallback(
+    root: vscode.Uri,
     query: string,
     results: WorkspaceSearchResult[],
     seen: Set<string>
   ): Promise<void> {
-    const files = await vscode.workspace.findFiles('**/*', SEARCH_EXCLUDE, 2000);
+    const files = await vscode.workspace.findFiles(
+      this.pattern(root, '**/*'),
+      this.pattern(root, SEARCH_EXCLUDE),
+      2000
+    );
     const needle = query.toLocaleLowerCase();
     for (const uri of files) {
       if (results.length >= SEARCH_RESULT_LIMIT) break;
@@ -431,11 +502,8 @@ export class RepositoryContextService {
     return cleaned || prompt.trim();
   }
 
-  private limitLines(contents: string, maximum: number): string {
-    const lines = contents.split(/\r?\n/);
-    if (lines.length <= maximum) {
-      return contents;
-    }
-    return `${lines.slice(0, maximum).join('\n')}\n[Truncated after ${maximum} lines]`;
+  private pattern(root: vscode.Uri, pattern: string): vscode.RelativePattern {
+    return new vscode.RelativePattern(root.fsPath, pattern);
   }
+
 }

@@ -2,21 +2,40 @@ import * as vscode from 'vscode';
 import { OllamaClient } from './ollamaClient';
 import { RepositoryContextService } from './services/RepositoryContextService';
 import { ChatMessage, StatusState } from './types';
+import { PromptSecurityService } from './security/PromptSecurityService';
 
 export class JarvisChatProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'jarvis.chat';
   private _view?: vscode.WebviewView;
-  private _client: OllamaClient;
   private _messages: ChatMessage[] = [];
   private _status: StatusState = 'ready';
-  private readonly _repositoryContext = new RepositoryContextService();
+  private _activeRequest?: { controller: AbortController; promise: Promise<void> };
+  private _conversationGeneration = 0;
 
-  constructor(private readonly _extensionUri: vscode.Uri) {
-    this._client = new OllamaClient();
-  }
+  constructor(
+    private readonly _extensionUri: vscode.Uri,
+    private readonly _client = new OllamaClient(),
+    private readonly _repositoryContext = new RepositoryContextService(),
+    private readonly _promptSecurity = new PromptSecurityService()
+  ) {}
 
   public async sendPrompt(text: string): Promise<void> {
     await this._handleSendMessage(text);
+  }
+
+  public async startNewMission(): Promise<void> {
+    this._conversationGeneration++;
+    const active = this._activeRequest;
+    if (active) {
+      active.controller.abort();
+      await active.promise.catch(() => undefined);
+      if (this._activeRequest === active) this._activeRequest = undefined;
+    }
+    this._messages = [];
+    this._postMessage({ type: 'clearMessages' });
+    this._status = 'ready';
+    this._postMessage({ type: 'updateStatus', status: this._status });
+    await this._checkHealthAndUpdateStatus();
   }
 
   public showMissionResult(content: string): void {
@@ -65,7 +84,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
           await this._handleSendMessage(data.text);
           break;
         case 'newMission':
-          await this._handleNewMission();
+          await this.startNewMission();
           break;
         case 'checkHealth':
           await this._handleCheckHealth();
@@ -79,6 +98,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
 
   private async _checkHealthAndUpdateStatus(): Promise<void> {
     const healthy = await this._client.checkHealth();
+    if (this._activeRequest) return;
     this._status = healthy ? 'ready' : 'model_unavailable';
     this._postMessage({
       type: 'updateStatus',
@@ -92,11 +112,39 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
 
   private async _handleSendMessage(text: string): Promise<void> {
     if (!text.trim()) return;
+    if (this._activeRequest) {
+      this._postMessage({
+        type: 'chatBusy',
+        error: 'JARVIS is busy streaming another response. Wait for it to finish or start a new mission to cancel it.',
+      });
+      return;
+    }
+    const generation = this._conversationGeneration;
+    const controller = new AbortController();
+    const operation = this._executeSendMessage(text, generation, controller);
+    const active = { controller, promise: operation };
+    this._activeRequest = active;
+    try {
+      await operation;
+    } finally {
+      if (this._activeRequest === active) this._activeRequest = undefined;
+    }
+  }
+
+  private async _executeSendMessage(
+    text: string,
+    generation: number,
+    controller: AbortController
+  ): Promise<void> {
+    const safeUserText = this._promptSecurity.sanitizeText(text, {
+      maxLines: 300,
+      maxBytes: 100_000,
+    }).value;
 
     const userMessage: ChatMessage = {
       id: Date.now().toString(),
       role: 'user',
-      content: text,
+      content: safeUserText,
       timestamp: Date.now(),
     };
 
@@ -112,25 +160,31 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     try {
       const systemPrompt = await this._client.getSystemPrompt();
       const repositoryContext =
-        await this._repositoryContext.buildRepositoryContext(text);
+        await this._repositoryContext.buildRepositoryContext(safeUserText);
       const ollamaMessages = [
         { role: 'system' as const, content: systemPrompt },
         { role: 'system' as const, content: repositoryContext },
         ...this._messages.map((m) => ({
           role: m.role as 'user' | 'assistant',
-          content: m.content,
+          content: this._promptSecurity.sanitizeText(m.content, {
+            maxLines: 500,
+            maxBytes: 200_000,
+          }).value,
         })),
       ];
 
       let assistantContent = '';
 
       await this._client.chat(ollamaMessages, (token) => {
+        if (generation !== this._conversationGeneration) return;
         assistantContent += token;
         this._postMessage({
           type: 'streamToken',
           token,
         });
-      });
+      }, controller.signal);
+
+      if (generation !== this._conversationGeneration) return;
 
       const assistantMessage: ChatMessage = {
         id: Date.now().toString(),
@@ -147,6 +201,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
 
       this._status = 'ready';
     } catch (error) {
+      if (generation !== this._conversationGeneration || controller.signal.aborted) return;
       const errorMessage =
         error instanceof Error ? error.message : 'An unknown error occurred';
       this._postMessage({
@@ -156,15 +211,9 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
       this._status = 'error';
     }
 
-    this._postMessage({ type: 'updateStatus', status: this._status });
-  }
-
-  private async _handleNewMission(): Promise<void> {
-    this._messages = [];
-    this._postMessage({ type: 'clearMessages' });
-    this._status = 'ready';
-    this._postMessage({ type: 'updateStatus', status: this._status });
-    await this._checkHealthAndUpdateStatus();
+    if (generation === this._conversationGeneration) {
+      this._postMessage({ type: 'updateStatus', status: this._status });
+    }
   }
 
   private _postMessage(message: any): void {
@@ -587,6 +636,14 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
         updateInputState();
       }
 
+      function showBusy(error) {
+        const div = document.createElement('div');
+        div.className = 'error-message';
+        div.textContent = error;
+        chatContainer.appendChild(div);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+
       function clearMessages() {
         chatContainer.innerHTML = '';
         welcome.style.display = 'flex';
@@ -650,6 +707,9 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
             break;
           case 'streamError':
             streamError(message.error);
+            break;
+          case 'chatBusy':
+            showBusy(message.error);
             break;
           case 'clearMessages':
             clearMessages();

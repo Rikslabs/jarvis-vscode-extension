@@ -1,23 +1,16 @@
 import { OllamaClient } from '../ollamaClient';
 import {
-  ActiveFileContext,
-  SelectedCodeContext,
-  WorkspaceSearchResult,
-} from './RepositoryContextService';
-import {
   MissionPlan,
   MissionRisk,
   PlannedFileAction,
   PlannedFileChange,
 } from '../types/mission';
 import type { EngineeringReasoningReport } from '../types/engineeringReasoning';
+import { PromptSecurityService } from '../security/PromptSecurityService';
 
 export interface MissionPlanningInput {
   userRequest: string;
   repositoryContext: string;
-  activeFile: ActiveFileContext | null;
-  selectedText: SelectedCodeContext | null;
-  relevantSearchResults: WorkspaceSearchResult[];
   engineeringReasoning?: EngineeringReasoningReport;
 }
 
@@ -29,7 +22,8 @@ const ACTIONS = new Set<PlannedFileAction>(['modify', 'create', 'delete']);
 export class MissionPlanner {
   constructor(
     private readonly client: OllamaClient,
-    private readonly validatePath: PathValidator
+    private readonly validatePath: PathValidator,
+    private readonly promptSecurity = new PromptSecurityService()
   ) {}
 
   async plan(input: MissionPlanningInput): Promise<MissionPlan> {
@@ -110,17 +104,7 @@ export class MissionPlanner {
   }
 
   private buildPlanningPrompt(input: MissionPlanningInput): string {
-    const activeFile = input.activeFile
-      ? `${input.activeFile.filename} (${input.activeFile.language})`
-      : 'None';
-    const selection = input.selectedText
-      ? `Lines ${input.selectedText.startLine}-${input.selectedText.endLine}:\n${input.selectedText.text}`
-      : 'None';
-    const results = input.relevantSearchResults
-      .map((result) => `${result.path}:${result.matchingLine ?? ''} ${result.preview}`)
-      .join('\n');
-
-    return this.redactSensitive(`Create a minimal, safe edit plan for this request:
+    return this.promptSecurity.sanitizeMissionPlanningContext(`Create a minimal, safe edit plan for this request:
 ${input.userRequest}
 
 Repository context:
@@ -128,11 +112,6 @@ ${input.repositoryContext}
 
 Engineering reasoning (advisory; validate it against repository context):
 ${input.engineeringReasoning ? JSON.stringify(input.engineeringReasoning, null, 2) : 'Not available'}
-
-Active file: ${activeFile}
-Selected text: ${selection}
-Relevant search results:
-${results || 'None'}
 
 Required JSON shape:
 {
@@ -142,20 +121,7 @@ Required JSON shape:
   "steps": ["Step 1"],
   "warnings": []
 }
-Use workspace-relative paths. Include no more than 10 files.`);
-  }
-
-  private redactSensitive(value: string): string {
-    return value
-      .replace(
-        /-----BEGIN [^-]+ PRIVATE KEY-----[\s\S]*?-----END [^-]+ PRIVATE KEY-----/gi,
-        '[REDACTED PRIVATE KEY]'
-      )
-      .replace(
-        /((?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\s*)[^\s,;]+/gi,
-        '$1[REDACTED]'
-      )
-      .replace(/^[A-Z][A-Z0-9_]*\s*=.*$/gm, '[REDACTED ENVIRONMENT VALUE]');
+Use workspace-relative paths. Include no more than 10 files.`).value;
   }
 
   private parseJson(response: string): unknown {

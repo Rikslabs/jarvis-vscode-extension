@@ -4,7 +4,7 @@
 
 ### v0.1.0 — Local Intelligence
 
-- Local Ollama chat
+- Configurable Ollama chat with a localhost default
 - Streaming responses
 - VS Code sidebar integration
 - Health status and basic commands
@@ -48,6 +48,6 @@
 
 ## Not currently implemented
 
-The current release does not include Git commits, autonomous repair retries, terminal-agent behavior, internet access, package installation, application launching, file deletion, or rollback files. VS Code undo provides edit recovery.
+The current release does not include Git commits, autonomous repair retries, terminal-agent behavior, general-purpose internet browsing, package installation, application launching, file deletion, or rollback files. VS Code undo provides edit recovery. Model requests may use a remote Ollama endpoint when the user intentionally configures one.
 
 No later release scope is committed in this document.

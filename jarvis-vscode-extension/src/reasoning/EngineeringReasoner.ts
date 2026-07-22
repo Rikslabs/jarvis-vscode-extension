@@ -9,6 +9,7 @@ import {
   EngineeringReasoningReport,
   RepositoryImpactAssessment,
 } from '../types/engineeringReasoning';
+import { PromptSecurityService } from '../security/PromptSecurityService';
 
 export class EngineeringReasoner {
   constructor(
@@ -16,20 +17,27 @@ export class EngineeringReasoner {
     private readonly dependencyAnalyzer = new DependencyAnalyzer(),
     private readonly riskAnalyzer = new RiskAnalyzer(),
     private readonly architectureAnalyzer = new ArchitectureAnalyzer(),
-    private readonly recommendationEngine = new RecommendationEngine()
+    private readonly recommendationEngine = new RecommendationEngine(),
+    private readonly promptSecurity = new PromptSecurityService()
   ) {}
 
   analyze(input: EngineeringReasoningInput): EngineeringReasoningReport {
-    const intent = this.intentAnalyzer.analyze(input.objective);
-    const dependencies = this.dependencyAnalyzer.analyze(input.context);
-    const architecture = this.architectureAnalyzer.analyze(input.context);
-    const filesAnalyzed = this.filesAnalyzed(input);
+    const safeContext = this.promptSecurity.sanitizeReasoningContext(input.context).value;
+    const safeObjective = this.promptSecurity.sanitizeText(input.objective, {
+      maxLines: 100,
+      maxBytes: 50_000,
+    }).value;
+    const safeInput = { ...input, objective: safeObjective, context: safeContext };
+    const intent = this.intentAnalyzer.analyze(safeObjective);
+    const dependencies = this.dependencyAnalyzer.analyze(safeContext);
+    const architecture = this.architectureAnalyzer.analyze(safeContext);
+    const filesAnalyzed = this.filesAnalyzed(safeInput);
     const impact = this.estimateImpact(dependencies.likelyAffectedModules, filesAnalyzed);
     const complexity = this.estimateComplexity(
       intent.taskType,
       impact,
       dependencies.dependencies.length,
-      input.context.selectedText?.text.split(/\r?\n/).length ?? 0
+      safeContext.selectedText?.text.split(/\r?\n/).length ?? 0
     );
     const risk = this.riskAnalyzer.analyze(
       intent,

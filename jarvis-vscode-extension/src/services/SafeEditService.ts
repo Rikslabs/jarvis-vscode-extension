@@ -3,6 +3,7 @@ import { realpath } from 'fs/promises';
 import * as vscode from 'vscode';
 import { OllamaClient } from '../ollamaClient';
 import { EditProposal, MissionPlan } from '../types/mission';
+import { PromptSecurityService } from '../security/PromptSecurityService';
 
 const MAX_TEXT_FILE_BYTES = 1_000_000;
 const IGNORED_SEGMENTS = new Set([
@@ -51,7 +52,8 @@ export class SafeEditService implements vscode.Disposable {
   constructor(
     private readonly client: OllamaClient,
     private readonly workspaceRoot: vscode.Uri,
-    private readonly activeTargetPath: string | null
+    private readonly activeTargetPath: string | null,
+    private readonly promptSecurity = new PromptSecurityService()
   ) {
     this.previewRegistration = vscode.workspace.registerTextDocumentContentProvider(
       SafeEditService.previewScheme,
@@ -140,7 +142,7 @@ export class SafeEditService implements vscode.Disposable {
         },
         {
           role: 'user',
-          content: this.redactSensitive(`User request:\n${userRequest}\n\nMission plan:\n${JSON.stringify(plan)}\n\nRepository context:\n${repositoryContext}\n\nTarget: ${file.path}\nAction: ${file.action}\nReason: ${file.reason}\n\nOriginal complete content:\n${originalContent}`),
+          content: this.promptSecurity.sanitizeMissionPlanningContext(`User request:\n${userRequest}\n\nMission plan:\n${JSON.stringify(plan)}\n\nRepository context:\n${repositoryContext}\n\nTarget: ${file.path}\nAction: ${file.action}\nReason: ${file.reason}\n\nOriginal complete content:\n${originalContent}`).value,
         },
       ]);
       const proposedContent = this.parseProposedContent(response, file.path);
@@ -285,9 +287,10 @@ export class SafeEditService implements vscode.Disposable {
   }
 
   private assertNoSensitiveContent(content: string, relativePath: string): void {
-    const containsPrivateKey = /-----BEGIN [^-]+ PRIVATE KEY-----/i.test(content);
-    const containsLiteralSecret = /(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\s*["'`][^"'`\r\n]+["'`]/i.test(content);
-    if (containsPrivateKey || containsLiteralSecret || /(^|\/)\.env(?:\.|$)/i.test(relativePath)) {
+    if (
+      this.promptSecurity.isSensitivePath(relativePath) ||
+      this.promptSecurity.containsSensitiveData(content)
+    ) {
       throw new Error(`Potential secret-bearing file cannot be sent to Ollama: "${relativePath}".`);
     }
   }
@@ -363,16 +366,4 @@ export class SafeEditService implements vscode.Disposable {
     return process.platform === 'win32' ? value.toLowerCase() : value;
   }
 
-  private redactSensitive(value: string): string {
-    return value
-      .replace(
-        /-----BEGIN [^-]+ PRIVATE KEY-----[\s\S]*?-----END [^-]+ PRIVATE KEY-----/gi,
-        '[REDACTED PRIVATE KEY]'
-      )
-      .replace(
-        /((?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\s*)["'`][^"'`\r\n]+["'`]/gi,
-        '$1[REDACTED]'
-      )
-      .replace(/^[A-Z][A-Z0-9_]*\s*=.*$/gm, '[REDACTED ENVIRONMENT VALUE]');
-  }
 }

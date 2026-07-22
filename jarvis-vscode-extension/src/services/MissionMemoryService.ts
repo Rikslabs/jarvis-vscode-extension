@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { EngineeringMissionHistoryEntry } from '../types/engineeringAgent';
+import { PromptSecurityService } from '../security/PromptSecurityService';
 
 const STORAGE_KEY = 'jarvis.engineeringMissionHistory';
 const DEFAULT_HISTORY_LIMIT = 20;
@@ -14,13 +15,16 @@ const VERIFICATION_RESULTS = new Set([
   'failed',
   'timed_out',
   'skipped',
+  'blocked',
+  'cancelled',
   'not_run',
 ]);
 
 export class MissionMemoryService {
   constructor(
     private readonly storage: vscode.Memento,
-    private readonly historyLimit = DEFAULT_HISTORY_LIMIT
+    private readonly historyLimit = DEFAULT_HISTORY_LIMIT,
+    private readonly promptSecurity = new PromptSecurityService()
   ) {
     if (!Number.isInteger(historyLimit) || historyLimit < 1) {
       throw new Error('Mission history limit must be a positive integer.');
@@ -77,17 +81,7 @@ export class MissionMemoryService {
   }
 
   private sanitize(value: string): string {
-    return value
-      .replace(
-        /-----BEGIN [^-]+ PRIVATE KEY-----[\s\S]*?-----END [^-]+ PRIVATE KEY-----/gi,
-        '[REDACTED PRIVATE KEY]'
-      )
-      .replace(
-        /((?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\s*)[^\s,;]+/gi,
-        '$1[REDACTED]'
-      )
-      .replace(/^[A-Z][A-Z0-9_]*\s*=.*$/gm, '[REDACTED ENVIRONMENT VALUE]')
-      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]');
+    return this.promptSecurity.sanitizePersistedSummary(value).value;
   }
 
   private isHistoryEntry(

@@ -3,8 +3,11 @@ import { JarvisChatProvider } from './JarvisChatProvider';
 import { MissionController } from './services/MissionController';
 import { RepositoryContextService } from './services/RepositoryContextService';
 import { EngineeringAgent } from './agents/EngineeringAgent';
+import { JarvisOutputService } from './services/JarvisOutputService';
 
 export function activate(context: vscode.ExtensionContext): void {
+  const output = new JarvisOutputService();
+  context.subscriptions.push(output);
   // Register the webview sidebar provider
   const provider = new JarvisChatProvider(context.extensionUri);
   const engineeringAgent = EngineeringAgent.create(
@@ -148,22 +151,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // Register JARVIS: New Mission command
   context.subscriptions.push(
-    vscode.commands.registerCommand('jarvis.newMission', () => {
-      vscode.commands.executeCommand(
+    vscode.commands.registerCommand('jarvis.newMission', async () => {
+      await vscode.commands.executeCommand(
         'workbench.view.extension.jarvis-sidebar'
       );
-      // The provider handles the actual clear logic via message
-      vscode.commands.executeCommand('jarvis.chat.focus').then(() => {
-        // Send new mission message to the webview
-        vscode.commands.executeCommand('workbench.action.webview.sendMessage', {
-          type: 'newMission',
-        });
-      });
+      await provider.startNewMission();
     })
   );
 
-  // Log activation
-  console.log('JARVIS extension activated');
+  output.info('JARVIS extension activated.');
 }
 
 export function deactivate(): void {

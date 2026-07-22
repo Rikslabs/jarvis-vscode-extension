@@ -41,6 +41,7 @@ export class VerificationService implements vscode.Disposable {
   private activeChild?: ReturnType<typeof spawn>;
   private verificationInProgress = false;
   private cancelRequested = false;
+  private readonly approvedWorkspaceExecutions = new Set<string>();
 
   constructor(
     private readonly repositoryContext: RepositoryContextService,
@@ -135,7 +136,6 @@ export class VerificationService implements vscode.Disposable {
     if (hasPython) {
       const pythonFiles = await this.pythonFilesWithin(cwd);
       if (pythonFiles.length > 0) {
-        pythonCache = await mkdtemp(path.join(tmpdir(), 'jarvis-pycache-'));
         for (const files of this.chunkPythonFiles(pythonFiles)) {
           commands.push({
             id: 'python-compile',
@@ -144,7 +144,6 @@ export class VerificationService implements vscode.Disposable {
             args: ['-m', 'py_compile', ...files],
             display: `python -m py_compile (${files.length} files)`,
             cwd,
-            env: { ...process.env, PYTHONPYCACHEPREFIX: pythonCache },
           });
         }
       } else {
@@ -157,9 +156,63 @@ export class VerificationService implements vscode.Disposable {
     const errors: string[] = [];
     const deadline = started + this.timeoutMs;
 
+    if (commands.length === 0) {
+      warnings.push('No applicable whitelisted verification command was detected.');
+      return {
+        status: 'skipped',
+        duration: this.secondsSince(started),
+        checks,
+        warnings,
+        errors,
+        logs,
+        execution: { kind: 'static', status: 'not_required' },
+      };
+    }
+
+    if (!vscode.workspace.isTrusted) {
+      return this.executionBlockedReport(
+        started,
+        'Verification process execution is blocked because the workspace is not trusted. Trust the workspace before running build, test, TypeScript, or Python checks.',
+        warnings
+      );
+    }
+
+    const approval = await this.requestExecutionApproval(workspaceRoot, commands);
+    if (!approval) {
+      return {
+        status: 'cancelled',
+        duration: this.secondsSince(started),
+        checks,
+        warnings: [...warnings, 'Verification execution was cancelled before any process started.'],
+        errors,
+        logs,
+        execution: {
+          kind: 'process',
+          status: 'declined',
+          reason: 'The user did not approve repository verification execution.',
+        },
+      };
+    }
+
+    if (commands.some((command) => command.id === 'python-compile')) {
+      pythonCache = await mkdtemp(path.join(tmpdir(), 'jarvis-pycache-'));
+      for (const command of commands) {
+        if (command.id === 'python-compile') {
+          command.env = { ...process.env, PYTHONPYCACHEPREFIX: pythonCache };
+        }
+      }
+    }
+
+    let trustRevoked = false;
+
     try {
       for (const command of commands) {
         if (this.cancelRequested) break;
+        if (!vscode.workspace.isTrusted) {
+          trustRevoked = true;
+          errors.push('Verification stopped because Workspace Trust was revoked before process execution.');
+          break;
+        }
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
           checks.push(this.timeoutCheck(command));
@@ -197,10 +250,11 @@ export class VerificationService implements vscode.Disposable {
       if (pythonCache) await this.removePythonCache(pythonCache);
     }
 
-    if (commands.length === 0) {
-      warnings.push('No applicable whitelisted verification command was detected.');
-    }
-    const status: VerificationStatus = checks.some((check) => check.status === 'timed_out')
+    const status: VerificationStatus = trustRevoked
+      ? 'blocked'
+      : this.cancelRequested
+        ? 'cancelled'
+        : checks.some((check) => check.status === 'timed_out')
       ? 'timed_out'
       : checks.some((check) => check.status === 'failed')
         ? 'failed'
@@ -214,14 +268,19 @@ export class VerificationService implements vscode.Disposable {
       warnings,
       errors,
       logs,
+      execution: {
+        kind: 'process',
+        status: trustRevoked ? 'blocked' : 'completed',
+        ...(trustRevoked ? { reason: errors.at(-1) } : {}),
+      },
     };
   }
 
   formatReport(report: VerificationReport, missionSummary?: string, filesModified = 0): string {
     const passed = report.status === 'passed';
     const heading = missionSummary
-      ? passed ? 'Mission Complete' : 'Mission Failed Verification'
-      : passed ? 'Workspace Verification Passed' : 'Workspace Verification Failed';
+      ? passed ? 'Mission Complete' : report.status === 'blocked' ? 'Mission Verification Blocked' : report.status === 'cancelled' ? 'Mission Verification Cancelled' : 'Mission Failed Verification'
+      : passed ? 'Workspace Verification Passed' : report.status === 'blocked' ? 'Workspace Verification Blocked' : report.status === 'cancelled' ? 'Workspace Verification Cancelled' : 'Workspace Verification Failed';
     const lines = [heading];
     if (missionSummary) lines.push(`Mission Summary: ${missionSummary}`, `Files Modified: ${filesModified}`);
     lines.push('', 'Verification');
@@ -454,7 +513,50 @@ export class VerificationService implements vscode.Disposable {
       warnings: [warning],
       errors: [],
       logs: [],
+      execution: { kind: 'static', status: 'not_required' },
     };
+  }
+
+  private executionBlockedReport(
+    started: number,
+    reason: string,
+    warnings: string[] = []
+  ): VerificationReport {
+    return {
+      status: 'blocked',
+      duration: this.secondsSince(started),
+      checks: [],
+      warnings,
+      errors: [reason],
+      logs: [],
+      execution: { kind: 'process', status: 'blocked', reason },
+    };
+  }
+
+  private async requestExecutionApproval(
+    workspaceRoot: string,
+    commands: VerificationCommand[]
+  ): Promise<boolean> {
+    const key = this.comparablePath(path.resolve(workspaceRoot));
+    if (this.approvedWorkspaceExecutions.has(key)) return true;
+    const includesNpmScripts = commands.some((command) =>
+      command.id === 'npm-build' || command.id === 'npm-test'
+    );
+    const detail = includesNpmScripts
+      ? 'npm build and test scripts are defined by this repository and can execute repository code. Approval applies to this verification run only unless you choose to remember it for this workspace.'
+      : 'Verification starts local compiler processes using fixed JARVIS command descriptors. Approval applies to this verification run only unless you choose to remember it for this workspace.';
+    const choice = await vscode.window.showWarningMessage(
+      'Allow JARVIS to execute repository verification?',
+      { modal: true, detail },
+      'Run Verification',
+      'Always Allow in This Workspace',
+      'Cancel'
+    );
+    if (choice === 'Always Allow in This Workspace') {
+      this.approvedWorkspaceExecutions.add(key);
+      return true;
+    }
+    return choice === 'Run Verification';
   }
 
   private async removePythonCache(directory: string): Promise<void> {
@@ -526,6 +628,10 @@ export class VerificationService implements vscode.Disposable {
 
   private same(left: string[], right: string[]): boolean {
     return left.length === right.length && left.every((item, index) => item === right[index]);
+  }
+
+  private comparablePath(value: string): string {
+    return process.platform === 'win32' ? value.toLowerCase() : value;
   }
 
   private secondsSince(started: number): number {

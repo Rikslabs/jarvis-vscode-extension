@@ -83,6 +83,7 @@ function createHarness(options = {}) {
       getWorkspaceInfo: async () => ({ root: process.cwd(), name: 'test', gitRoot: process.cwd(), topLevelFolders: ['src'], packageManager: 'npm', frameworks: ['TypeScript'] }),
       getRelevantSearchResults: async () => [],
       buildRepositoryContext: async () => 'Repository Context',
+      getModelContext: async () => ({ repositoryContext: 'Repository Context', activeFile: null, selectedText: null, relevantSearchResults: [], warnings: [] }),
     },
     client: {},
     verification: {

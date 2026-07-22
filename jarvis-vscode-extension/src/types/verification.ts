@@ -1,4 +1,16 @@
-export type VerificationStatus = 'passed' | 'failed' | 'timed_out' | 'skipped';
+export type VerificationStatus =
+  | 'passed'
+  | 'failed'
+  | 'timed_out'
+  | 'skipped'
+  | 'blocked'
+  | 'cancelled';
+
+export interface VerificationExecutionSummary {
+  kind: 'static' | 'process';
+  status: 'not_required' | 'blocked' | 'declined' | 'approved' | 'completed';
+  reason?: string;
+}
 
 export interface VerificationCheck {
   name: string;
@@ -24,5 +36,5 @@ export interface VerificationReport {
   warnings: string[];
   errors: string[];
   logs: VerificationLog[];
+  execution: VerificationExecutionSummary;
 }
-

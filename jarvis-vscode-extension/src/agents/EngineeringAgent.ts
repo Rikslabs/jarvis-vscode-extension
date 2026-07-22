@@ -22,6 +22,7 @@ import {
 } from '../types/engineeringAgent';
 import { VerificationReport } from '../types/verification';
 import type { EngineeringReasoningReport } from '../types/engineeringReasoning';
+import { PromptSecurityService } from '../security/PromptSecurityService';
 
 const TRANSITIONS: Record<EngineeringMissionState, readonly EngineeringMissionState[]> = {
   idle: ['collecting_context'],
@@ -82,6 +83,7 @@ interface RepositoryContextDelegate {
   getWorkspaceInfo: RepositoryContextService['getWorkspaceInfo'];
   getRelevantSearchResults: RepositoryContextService['getRelevantSearchResults'];
   buildRepositoryContext: RepositoryContextService['buildRepositoryContext'];
+  getModelContext: RepositoryContextService['getModelContext'];
 }
 
 interface PlannerDelegate {
@@ -162,6 +164,7 @@ export class EngineeringAgent implements vscode.Disposable {
   private generation = 0;
   private lastVerification?: VerificationReport;
   private lastVerificationMission?: { summary: string; filesModified: number };
+  private readonly promptSecurity = new PromptSecurityService();
 
   constructor(private readonly dependencies: EngineeringAgentDependencies) {}
 
@@ -261,9 +264,6 @@ export class EngineeringAgent implements vscode.Disposable {
       this.mission.plan = await planner.plan({
         userRequest: normalizedObjective,
         repositoryContext: context.repositoryContext,
-        activeFile: context.activeFile,
-        selectedText: context.selectedText,
-        relevantSearchResults: context.relevantSearchResults,
         engineeringReasoning: this.mission.reasoning,
       });
       this.assertActive(generation);
@@ -487,17 +487,17 @@ export class EngineeringAgent implements vscode.Disposable {
     if (!workspace.root) throw new Error('Open a workspace before running an engineering mission.');
     const relevantSearchResults =
       await this.dependencies.repositoryContext.getRelevantSearchResults(objective);
-    const repositoryContext =
-      await this.dependencies.repositoryContext.buildRepositoryContext(
-        objective,
-        relevantSearchResults,
-        workspace
-      );
-    return {
-      repositoryContext,
-      activeFile: this.dependencies.repositoryContext.getActiveFile(),
-      selectedText: this.dependencies.repositoryContext.getSelectedCode(),
+    const modelContext = await this.dependencies.repositoryContext.getModelContext(
+      objective,
       relevantSearchResults,
+      workspace
+    );
+    this.requireMission().warnings.push(...modelContext.warnings);
+    return {
+      repositoryContext: modelContext.repositoryContext,
+      activeFile: modelContext.activeFile,
+      selectedText: modelContext.selectedText,
+      relevantSearchResults: modelContext.relevantSearchResults,
       workspace,
     };
   }
@@ -529,7 +529,7 @@ export class EngineeringAgent implements vscode.Disposable {
     const proposedSet = new Set(proposed);
     const report: EngineeringMissionReport = {
       missionId: mission.id,
-      objective: mission.objective,
+      objective: this.promptSecurity.sanitizePersistedSummary(mission.objective).value,
       planSummary: mission.plan?.summary ?? 'No plan was produced.',
       reasoning: mission.reasoning ?? null,
       filesProposed: proposed,
@@ -661,13 +661,20 @@ export class EngineeringAgent implements vscode.Disposable {
 
   private formatMissionReport(report: EngineeringMissionReport): string {
     const passed = report.verificationResult === 'passed';
+    const heading = passed
+      ? 'Mission Complete'
+      : report.verificationResult === 'blocked'
+        ? 'Mission Verification Blocked'
+        : report.verificationResult === 'cancelled'
+          ? 'Mission Verification Cancelled'
+          : 'Mission Failed Verification';
     const checks = report.verificationChecks.length
       ? report.verificationChecks.map((check) =>
           `${check.status === 'passed' ? '✓' : '✗'} ${check.name}`
         )
       : ['– No verification checks executed'];
     return [
-      passed ? 'Mission Complete' : 'Mission Failed Verification',
+      heading,
       `Mission ID: ${report.missionId}`,
       `Objective: ${report.objective}`,
       `Plan: ${report.planSummary}`,

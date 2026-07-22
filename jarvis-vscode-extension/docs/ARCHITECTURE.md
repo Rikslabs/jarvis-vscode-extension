@@ -4,6 +4,8 @@
 
 JARVIS is a local-first VS Code extension that combines streaming Ollama chat, repository intelligence, preview-first editing, and post-edit verification. The extension keeps model interaction separate from repository inspection, edit safety, and command execution.
 
+`PromptSecurityService` is the shared policy boundary for model-bound repository context and persisted mission summaries. It omits sensitive paths, redacts likely secrets, and enforces line and UTF-8 byte limits before context reaches Ollama-facing services.
+
 ## Runtime components
 
 ```text
@@ -18,7 +20,7 @@ VS Code Commands and Chat Webview
           |                    - filename and text search
           |
           +-- OllamaClient
-                 - local health checks
+                 - configured-endpoint health checks
                  - streaming chat requests
 
 Engineering Mission Commands
@@ -45,6 +47,7 @@ EngineeringAgent
   |
   |-- VerificationService
         - project-aware check selection
+        - Workspace Trust and execution approval gate
         - whitelisted process execution
         - timeout and output capture
         - concise and full reports
