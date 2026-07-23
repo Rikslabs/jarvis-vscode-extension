@@ -92,3 +92,16 @@ test('failed requests reset the controller and allow a consistent subsequent res
   assert.deepEqual(provider._messages.map((item) => item.content), ['fail', 'recover', 'ok']);
   assert.equal(posted.filter((item) => item.type === 'streamError').length, 1);
 });
+
+test('disposed provider aborts ownership and ignores subsequent prompts', async () => {
+  const { client, provider, posted } = harness();
+  const active = provider.sendPrompt('active');
+  await waitForCalls(client, 1);
+  provider.dispose();
+  await active;
+  const count = posted.length;
+  await provider.sendPrompt('ignored');
+  assert.equal(client.calls.length, 1);
+  assert.equal(client.calls[0].signal.aborted, true);
+  assert.equal(posted.length, count);
+});

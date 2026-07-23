@@ -4,20 +4,124 @@ import { MissionController } from './services/MissionController';
 import { RepositoryContextService } from './services/RepositoryContextService';
 import { EngineeringAgent } from './agents/EngineeringAgent';
 import { JarvisOutputService } from './services/JarvisOutputService';
+import { MissionTimelinePublisher } from './ui/MissionTimelinePublisher';
+import { MissionActionBridge } from './ui/MissionActionBridge';
+import { MissionReviewService } from './review/MissionReviewService';
+import { MissionExecutionEngine } from './execution/MissionExecutionEngine';
+import { EngineeringExecutionLeaseFactory } from './ui/EngineeringExecutionLeaseFactory';
+import { OllamaClient } from './ollamaClient';
+import { VerificationService } from './services/VerificationService';
+import { VsCodeMissionHistoryRepository } from './services/MissionHistoryRepository';
+import { RepositoryIntelligenceService } from './services/RepositoryIntelligenceService';
+import { RepositoryIntelligenceController } from './ui/RepositoryIntelligenceController';
+import { VsCodeEngineeringMemoryRepository } from './services/EngineeringMemoryRepository';
+import { MissionStateMachine } from './planner/domain/MissionStateMachine';
+import { RepositorySearchService } from './services/RepositorySearchService';
+import { RepositorySearchController } from './ui/RepositorySearchController';
+import { VsCodeRepositoryNavigator } from './ui/VsCodeRepositoryNavigator';
+import { JarvisSettingsService } from './services/JarvisSettingsService';
+import { VsCodeMissionRecoveryRepository } from './services/MissionRecoveryRepository';
 
 export function activate(context: vscode.ExtensionContext): void {
+  try {
+    activateJarvis(context);
+  } catch {
+    for (const disposable of [...context.subscriptions].reverse()) {
+      try { disposable.dispose(); } catch { /* Startup containment is best-effort. */ }
+    }
+    context.subscriptions.length = 0;
+    void vscode.window.showErrorMessage('JARVIS started in unavailable mode. Reload the extension host or clear invalid recovery state.');
+  }
+}
+
+function activateJarvis(context: vscode.ExtensionContext): void {
   const output = new JarvisOutputService();
   context.subscriptions.push(output);
   // Register the webview sidebar provider
   const provider = new JarvisChatProvider(context.extensionUri);
+  context.subscriptions.push(provider);
+  const repositoryContext = new RepositoryContextService();
+  const client = new OllamaClient();
   const engineeringAgent = EngineeringAgent.create(
     context,
-    new RepositoryContextService()
+    repositoryContext,
+    client
   );
   const missionController = new MissionController(engineeringAgent);
+  const actionVerification = new VerificationService(repositoryContext);
+  context.subscriptions.push(actionVerification);
+  let actionBridge: MissionActionBridge;
+  const executionLeases = new EngineeringExecutionLeaseFactory({
+    missionSource: engineeringAgent,
+    repositoryContext,
+    client,
+    verification: actionVerification,
+    clock: { now: () => Date.now() },
+    logger: { log: (message) => output.info(message) },
+    executionEvents: { emit: (event) => actionBridge.publishExecutionEvent(event) },
+  });
+  actionBridge = new MissionActionBridge(
+    provider,
+    new MissionReviewService(),
+    new MissionExecutionEngine(),
+    executionLeases,
+    new VsCodeMissionHistoryRepository(context.globalState),
+    new MissionStateMachine(),
+    new VsCodeEngineeringMemoryRepository(context.globalState),
+    new VsCodeMissionRecoveryRepository(context.globalState)
+  );
+  context.subscriptions.push(actionBridge);
+  const settingsService = new JarvisSettingsService();
+  let settings = settingsService.read(vscode.workspace.getConfiguration('jarvis'));
+  actionBridge.publishSettings(settings);
+  provider.setMissionActionHandler((request) => actionBridge.handle(request));
+  const timelinePublisher = new MissionTimelinePublisher(actionBridge, engineeringAgent);
+  timelinePublisher.publish();
+  const repositoryIntelligence = new RepositoryIntelligenceController(
+    actionBridge,
+    new RepositoryIntelligenceService(repositoryContext, { now: () => Date.now() }),
+    { export: async (markdown) => {
+      await vscode.env.clipboard.writeText(markdown);
+      await vscode.window.showInformationMessage('JARVIS code review copied as Markdown.');
+    } }
+  );
+  provider.setRepositoryRefreshHandler((revision) => repositoryIntelligence.refresh(revision));
+  provider.setCodeReviewHandlers(
+    (revision, selectedFiles) => repositoryIntelligence.review(revision, selectedFiles),
+    (revision) => repositoryIntelligence.exportReview(revision)
+  );
+  provider.setImpactAnalysisHandler((revision, nodeId) => repositoryIntelligence.analyzeImpact(revision, nodeId));
+  provider.setEngineeringMemoryHandler((request) => actionBridge.handleMemory(request));
+  const repositorySearch = new RepositorySearchController(actionBridge, new RepositorySearchService(), new VsCodeRepositoryNavigator());
+  provider.setRepositorySearchHandler((request) => repositorySearch.handle(request));
+  void repositoryIntelligence.refresh();
+  const invalidateRepositoryIntelligence = (): void => {
+    repositoryIntelligence.invalidate();
+    if (settings.automaticRepositoryRefresh) void repositoryIntelligence.refresh();
+  };
+  const repositorySubscriptions = [
+    vscode.workspace.onDidSaveTextDocument?.(invalidateRepositoryIntelligence),
+    vscode.workspace.onDidCreateFiles?.(invalidateRepositoryIntelligence),
+    vscode.workspace.onDidDeleteFiles?.(invalidateRepositoryIntelligence),
+    vscode.workspace.onDidRenameFiles?.(invalidateRepositoryIntelligence),
+    vscode.workspace.onDidChangeWorkspaceFolders?.(() => {
+      actionBridge.workspaceTransition();
+      void repositoryIntelligence.workspaceChanged();
+    }),
+    vscode.window.onDidChangeActiveTextEditor?.(() => void repositoryIntelligence.workspaceChanged()),
+  ].filter((item): item is vscode.Disposable => Boolean(item));
+  context.subscriptions.push(...repositorySubscriptions);
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+    if (!event.affectsConfiguration('jarvis')) return;
+    const previous = settings;
+    settings = settingsService.read(vscode.workspace.getConfiguration('jarvis'));
+    actionBridge.publishSettings(settings);
+    if (!previous.automaticRepositoryRefresh && settings.automaticRepositoryRefresh) void repositoryIntelligence.refresh();
+  }));
   context.subscriptions.push(missionController);
   context.subscriptions.push(
     engineeringAgent.onDidEvent((event) => {
+      timelinePublisher.publish();
       if (
         event.type === 'progress' ||
         (event.type === 'state_changed' && [
@@ -146,6 +250,57 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.commands.executeCommand(
         'workbench.view.extension.jarvis-sidebar'
       );
+    })
+  );
+
+  const focusWorkspace = async (target: 'mission_workspace' | 'repository_search' | 'mission_history' | 'engineering_memory'): Promise<void> => {
+    await vscode.commands.executeCommand('workbench.view.extension.jarvis-sidebar');
+    actionBridge.focus(target);
+  };
+  context.subscriptions.push(
+    vscode.commands.registerCommand('jarvis.focusMissionWorkspace', () => focusWorkspace('mission_workspace')),
+    vscode.commands.registerCommand('jarvis.focusRepositorySearch', () => focusWorkspace('repository_search')),
+    vscode.commands.registerCommand('jarvis.refreshRepositoryIntelligence', async () => {
+      await vscode.commands.executeCommand('workbench.view.extension.jarvis-sidebar');
+      await repositoryIntelligence.refresh();
+    }),
+    vscode.commands.registerCommand('jarvis.openMissionHistory', () => focusWorkspace('mission_history')),
+    vscode.commands.registerCommand('jarvis.openEngineeringMemory', () => focusWorkspace('engineering_memory'))
+  );
+
+  const openRecovery = async (): Promise<void> => {
+    await vscode.commands.executeCommand('workbench.view.extension.jarvis-sidebar');
+    actionBridge.reviewRecovery();
+  };
+  context.subscriptions.push(
+    vscode.commands.registerCommand('jarvis.reviewRecoverableWork', openRecovery),
+    vscode.commands.registerCommand('jarvis.confirmSafeRecovery', async () => {
+      await openRecovery();
+      const choice = await vscode.window.showWarningMessage(
+        'Restore validated JARVIS mission state without executing any step?',
+        { modal: true },
+        'Restore',
+        'Cancel'
+      );
+      if (choice === 'Restore') await actionBridge.confirmRecovery();
+    }),
+    vscode.commands.registerCommand('jarvis.abandonRecovery', async () => {
+      const choice = await vscode.window.showWarningMessage(
+        'Abandon the stored JARVIS recovery checkpoint?',
+        { modal: true },
+        'Abandon',
+        'Cancel'
+      );
+      if (choice === 'Abandon') await actionBridge.abandonRecovery();
+    }),
+    vscode.commands.registerCommand('jarvis.clearInvalidRecoveryState', async () => {
+      const choice = await vscode.window.showWarningMessage(
+        'Clear only the invalid JARVIS recovery checkpoint?',
+        { modal: true },
+        'Clear',
+        'Cancel'
+      );
+      if (choice === 'Clear') await actionBridge.clearInvalidRecovery();
     })
   );
 

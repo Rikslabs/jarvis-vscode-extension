@@ -1,49 +1,67 @@
-# Security Policy
+# Security and trust boundaries
 
-## Supported version
+## Supported package
 
-JARVIS v0.6.0 is the currently supported release.
+The repository currently packages version `0.6.0`. Marketplace publication is not asserted by this document.
 
-## Security model
+## Model endpoint boundary
 
-JARVIS sends model requests to the configured Ollama endpoint. The default endpoint is local, but users can configure another endpoint; repository context is therefore subject to the security and retention policy of that endpoint.
+JARVIS sends model-backed requests to the configured Ollama-compatible HTTP endpoint. The default is localhost. If a remote endpoint is configured, bounded repository context sent to it is subject to that endpoint operator's transport, logging, and retention policies.
 
-Engineering reasoning is deterministic and read-only. The reasoner consumes bounded in-memory repository context, cannot modify files or execute processes, and provides advisory input to the existing validated planner. It cannot approve or apply its own recommendations.
+`PromptSecurityService` omits sensitive path classes, bounds context, and redacts secret-like values before model-bound use. This is defense in depth and cannot guarantee detection of every proprietary secret format.
 
-All model-bound repository context passes through a centralized prompt-security policy. Sensitive paths such as environment files, private keys, credential stores, token files, and certificates are omitted. Active-file content, selections, search previews, planning context, reasoning context, and persisted summaries are bounded and secret-like values are redacted. This filtering is defense in depth and cannot guarantee detection of every proprietary credential format.
+## Edit boundary
 
-Safe editing is preview-first:
+- Chat does not initiate edits automatically.
+- Plans and paths are validated before proposal generation.
+- Absolute paths, traversal, workspace escape, binary targets, oversized text, dirty documents, changed files, and sensitive targets are rejected.
+- SafeEdit generates previews before approval.
+- File deletion is rejected.
+- Approved changes use VS Code `WorkspaceEdit`.
+- The webview cannot apply edits directly.
 
-- Normal chat cannot initiate file edits.
-- Proposed paths must remain inside the active workspace.
-- Absolute paths, traversal, symlink escapes, binary targets, and oversized files are rejected.
-- Dirty documents and files changed after proposal generation block application.
-- Protected or generated paths require explicit targeting.
-- Potential secret-bearing files are rejected and secret-like prompt values are redacted.
-- No proposal is written before explicit modal approval.
-- Approved changes use VS Code `WorkspaceEdit` and participate in undo history.
+## Process boundary
 
-Verification is disabled while VS Code marks the workspace as untrusted. In a trusted workspace, JARVIS explains the execution boundary and requests modal approval before the first verification process. Approval covers one run, or can be remembered in memory for the current workspace until the extension host restarts.
+Verification runs only in a trusted workspace after an explicit approval boundary. Executable descriptors are selected internally and cannot be supplied by prompts or the webview.
 
-Verification uses fixed top-level command descriptors only:
+Current descriptors cover:
 
 - `npm run build`
 - `npm test`
-- `npx tsc --noEmit`
+- local `npx tsc --noEmit`
 - `python -m py_compile`
 
-`npm test` and `npm run build` execute scripts defined by the repository, and local compiler binaries are also repository-controlled code. Users should approve verification only for workspaces they trust. Ollama output and user prompts cannot create verification commands. Verification has a five-minute timeout, bounded output capture, and process-tree termination. TypeScript verification requires an existing local compiler, so JARVIS does not install packages.
+Repository build and test scripts are repository-controlled code. Review them before approval. Verification has bounded output, timeout handling, and process-tree termination. JARVIS does not install packages.
 
-## Data handling
+## Webview boundary
 
-- Conversation and mission state are stored in memory only.
-- JARVIS does not provide general-purpose internet browsing or telemetry. Model requests are sent over the network when the user intentionally configures a remote Ollama endpoint.
-- JARVIS does not intentionally read process environment-variable values for prompts, and sensitive model context is omitted or redacted before transmission.
-- Full verification logs remain in the local VS Code output channel.
-- Persistent mission history contains only bounded summaries and metadata.
-- Mission history excludes source files, selections, raw prompts, model responses, and verification logs.
-- Secret-like values are redacted before mission summaries are stored.
+- The extension host is authoritative.
+- Host-to-webview and webview-to-host messages use strict runtime validation.
+- Revisions reject stale actions.
+- The Content Security Policy uses nonces and media-only local resource roots.
+- React renders untrusted values as text.
+- Arbitrary commands, paths, settings, mission states, and executor data are not accepted from the webview.
+
+## Persistence boundary
+
+Mission History, Engineering Memory, and recovery checkpoints use repository-owned validators and versioned envelopes in VS Code extension storage. Records are bounded and repository-isolated where applicable.
+
+Persistent data excludes source contents, raw prompts, model responses, terminal output, environment values, mutable executor objects, and raw exceptions. Corrupt records are ignored or isolated without overwriting valid unrelated data.
+
+See [Recovery](RECOVERY.md) for checkpoint-specific rules.
+
+## Recovery boundary
+
+Recovery never resumes execution automatically. A safe, workspace-matching checkpoint requires an explicit fixed host command. Ambiguous interruption during execution cannot resume. Invalid or cross-workspace data cannot create an executable mission.
+
+## Privacy
+
+- No telemetry, analytics, tracking, or crash-reporting pipeline is present.
+- Model traffic goes to the configured endpoint.
+- Full verification output remains in the local VS Code output channel.
+- Chat history remains in memory and is not restored after extension restart.
+- Bounded host projections may persist through the repositories described above.
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately to the project maintainers. Include the affected version, reproduction steps, expected impact, and any suggested mitigation. Avoid including real credentials, private keys, or other secrets in reports.
+Use the repository's configured [issue tracker](https://github.com/Rikslabs/jarvis-vscode-extension/issues) only for reports that contain no credentials, private source, personal paths, or exploit secrets. If a private reporting channel is required, that maintainer contact remains a release-readiness item; do not post sensitive details publicly.

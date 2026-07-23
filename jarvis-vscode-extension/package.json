@@ -1,7 +1,7 @@
 {
   "name": "jarvis-vscode-extension",
-  "displayName": "JARVIS",
-  "description": "NightCode Local Intelligence — Developer Preview",
+  "displayName": "NightCode JARVIS",
+  "description": "Local-first engineering missions, repository intelligence, review, and recovery for VS Code.",
   "version": "0.6.0",
   "publisher": "NightCode",
   "license": "MIT",
@@ -12,6 +12,19 @@
     "Chat",
     "Other"
   ],
+  "keywords": [
+    "local ai",
+    "ollama",
+    "code review",
+    "repository intelligence",
+    "architecture",
+    "mission planning",
+    "developer tools"
+  ],
+  "galleryBanner": {
+    "color": "#0B1423",
+    "theme": "dark"
+  },
   "activationEvents": [],
   "main": "./out/extension.js",
   "contributes": {
@@ -93,6 +106,42 @@
       {
         "command": "jarvis.clearMissionHistory",
         "title": "JARVIS: Clear Mission History"
+      },
+      {
+        "command": "jarvis.focusMissionWorkspace",
+        "title": "JARVIS: Focus Mission Workspace"
+      },
+      {
+        "command": "jarvis.focusRepositorySearch",
+        "title": "JARVIS: Focus Repository Search"
+      },
+      {
+        "command": "jarvis.refreshRepositoryIntelligence",
+        "title": "JARVIS: Refresh Repository Intelligence"
+      },
+      {
+        "command": "jarvis.openMissionHistory",
+        "title": "JARVIS: Open Mission History"
+      },
+      {
+        "command": "jarvis.openEngineeringMemory",
+        "title": "JARVIS: Open Engineering Memory"
+      },
+      {
+        "command": "jarvis.reviewRecoverableWork",
+        "title": "JARVIS: Review Recoverable Work"
+      },
+      {
+        "command": "jarvis.confirmSafeRecovery",
+        "title": "JARVIS: Confirm Safe Recovery"
+      },
+      {
+        "command": "jarvis.abandonRecovery",
+        "title": "JARVIS: Abandon Recovery"
+      },
+      {
+        "command": "jarvis.clearInvalidRecoveryState",
+        "title": "JARVIS: Clear Invalid Recovery State"
       }
     ],
     "configuration": {
@@ -114,22 +163,73 @@
           "minimum": 1,
           "maximum": 100,
           "description": "Maximum number of sanitized engineering mission summaries to retain"
+        },
+        "jarvis.reducedMotion": {
+          "type": "boolean",
+          "default": false,
+          "description": "Reduce JARVIS interface motion in addition to the operating-system preference"
+        },
+        "jarvis.compactInterface": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use compact spacing in the JARVIS mission workspace"
+        },
+        "jarvis.defaultRepositorySearchCategory": {
+          "type": "string",
+          "enum": ["all", "module", "file", "layer", "entry", "test", "review", "memory", "history"],
+          "default": "all",
+          "description": "Default category for repository search"
+        },
+        "jarvis.automaticRepositoryRefresh": {
+          "type": "boolean",
+          "default": false,
+          "description": "Refresh repository intelligence automatically after authoritative workspace changes"
+        },
+        "jarvis.maximumVisibleActivityEntries": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 5,
+          "maximum": 100,
+          "description": "Maximum visible activity entries within the fixed runtime retention limit"
+        },
+        "jarvis.maximumVisibleSearchResults": {
+          "type": "integer",
+          "default": 50,
+          "minimum": 5,
+          "maximum": 50,
+          "description": "Maximum visible repository search results within the fixed runtime result limit"
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "jarvis.open",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && node scripts/build-webview.cjs",
     "watch": "tsc -watch -p ./",
     "lint": "tsc --noEmit --pretty",
     "test": "npm run compile && node --test tests/*.test.cjs",
-    "package": "npx @vscode/vsce package"
+    "package": "npx @vscode/vsce package",
+    "test:vsix-activation": "node scripts/test-vsix-activation.cjs",
+    "test:performance": "node --expose-gc scripts/test-performance.cjs",
+    "test:release-readiness": "node scripts/check-release-readiness.cjs",
+    "test:v1-certification": "npm run lint && npm test && npm run package && npm run test:vsix-activation && npm run test:performance && npm run test:release-readiness"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
     "@types/vscode": "1.85.0",
     "@vscode/vsce": "^3.9.2",
+    "esbuild": "^0.28.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "typescript": "^5.3.0"
   },
   "repository": {

@@ -5,6 +5,10 @@ src/
 tsconfig.json
 **/*.map
 **/*.ts
+out/ui/mission/
+out/ui/missionTimelineEntry.js
+out/ui/EngineeringAgentStepExecutor.js
+scripts/
 **/*.vsix
 .vscode/
 .vscode-test/
@@ -18,3 +22,12 @@ coverage/
 **/*~
 **/*.tmp
 **/*.log
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.code-workspace
+screenshots/
+recordings/

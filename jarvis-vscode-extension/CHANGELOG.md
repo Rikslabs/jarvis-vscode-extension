@@ -2,6 +2,34 @@
 
 All notable changes to JARVIS are documented in this file. This project follows the principles of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses semantic versioning.
 
+## Unreleased
+
+### Added
+
+- Host-authoritative Mission Workspace with Timeline, Activity Console, bounded Mission History, settings, keyboard controls, and validated recovery.
+- Repository Intelligence projections with Smart Code Review, Architecture Explorer, Impact Analysis, Engineering Memory, and deterministic Repository Search.
+- One-step mission execution through the production executor registry and Engineering Executor composition.
+- Versioned persistence envelopes for host-owned persisted models.
+- Final engineering audit, future v1 certification evidence, and consolidated known limitations.
+
+### Fixed
+
+- Rejected terminal and paused mission states directly at the execution-engine boundary.
+- Cleared recovery checkpoints after mission cancellation.
+- Invalidated disposed providers and stale webview callbacks.
+- Cancelled active verification during verification or execution-lease disposal.
+
+### Documentation
+
+- Prepared Marketplace metadata, an authoritative README, architecture and security boundaries, recovery documentation, contributor guidance, and a deterministic release checklist.
+- Added local release-readiness validation for metadata, command and setting consistency, documentation links, sensitive patterns, and packaged contents.
+- Recorded the dedicated Marketplace icon, sanitized screenshots or demos, verified publisher access, private security contact, clean-profile install smoke test, and final publication authorization as pending.
+
+### Packaging
+
+- Expanded exclusions for environment files, private keys, local workspace files, recordings, and development screenshots.
+- Preserved package version `0.6.0`; no publication or release tag is part of this preparation.
+
 ## 0.6.0 - 2026-07-21
 
 ### Added

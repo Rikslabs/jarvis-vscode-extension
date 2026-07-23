@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { PromptSecurityService } from '../security/PromptSecurityService';
+import type { SanitizedRepositoryPlanningContext } from '../planner/repository/RepositoryPlanningContext';
 
 export interface ActiveFileContext {
   filename: string;
@@ -124,6 +125,41 @@ export class RepositoryContextService {
       topLevelFolders,
       packageManager,
       frameworks,
+    };
+  }
+
+  async getPlanningContext(): Promise<SanitizedRepositoryPlanningContext> {
+    const folder = getAuthoritativeWorkspaceFolder();
+    if (!folder) return { sanitized: true };
+    const workspace = await this.getWorkspaceInfo();
+    const uris = await vscode.workspace.findFiles(
+      this.pattern(folder.uri, '**/*'), this.pattern(folder.uri, SEARCH_EXCLUDE), 80
+    );
+    const relevantFiles = uris.map((uri) => {
+      const relativePath = path.relative(folder.uri.fsPath, uri.fsPath).replace(/\\/g, '/');
+      const first = relativePath.split('/')[0];
+      return {
+        path: relativePath,
+        module: first && first !== relativePath ? first : undefined,
+        layer: inferProjectLayer(relativePath),
+        language: languageFromPath(relativePath),
+        summary: explainRepositoryPath(relativePath),
+      };
+    });
+    const languages = [...new Set(relevantFiles.map((file) => file.language).filter((value): value is string => Boolean(value)))];
+    const testFrameworks = inferTestFrameworks(relevantFiles.map((file) => file.path));
+    const buildTools = inferBuildTools(relevantFiles.map((file) => file.path), workspace.packageManager);
+    return {
+      sanitized: true,
+      workspaceIdentity: { id: folder.uri.toString(), name: folder.name, root: folder.uri.fsPath },
+      repositoryName: folder.name,
+      languages,
+      frameworks: workspace.frameworks.filter((item) => !languages.includes(item)),
+      relevantFiles,
+      architectureHints: [...new Set(relevantFiles.map((file) => file.layer).filter((value): value is string => Boolean(value)))],
+      testFrameworks,
+      buildTools,
+      contextTruncated: uris.length >= 80,
     };
   }
 
@@ -506,4 +542,35 @@ export class RepositoryContextService {
     return new vscode.RelativePattern(root.fsPath, pattern);
   }
 
+}
+
+function languageFromPath(file: string): string | undefined {
+  const extension = path.extname(file).toLowerCase();
+  return ({ '.ts': 'TypeScript', '.tsx': 'TypeScript', '.js': 'JavaScript', '.jsx': 'JavaScript', '.py': 'Python', '.cs': 'C#', '.rs': 'Rust', '.go': 'Go', '.java': 'Java', '.kt': 'Kotlin', '.swift': 'Swift' } as Record<string, string>)[extension];
+}
+
+function inferProjectLayer(file: string): string | undefined {
+  const normalized = `/${file.toLowerCase()}/`;
+  if (/\/(ui|components?|views?|webview|frontend)\//.test(normalized)) return 'frontend';
+  if (/\/(api|server|services?|backend|controllers?)\//.test(normalized)) return 'backend';
+  if (/\/(tests?|__tests__|spec)\//.test(normalized) || /\.(test|spec)\./.test(normalized)) return 'testing';
+  if (/\/(infra|deploy|scripts?|config)\//.test(normalized)) return 'infrastructure';
+  return undefined;
+}
+
+function explainRepositoryPath(file: string): string {
+  if (/(^|\/)(index|main|app|server|extension)\.[^.\/]+$/i.test(file)) return 'Repository entry point.';
+  if (/(^|\/)(__tests__|tests?|spec)(\/|\.)|\.(test|spec)\.[^.\/]+$/i.test(file)) return 'Repository test file.';
+  return 'Repository file confirmed by the existing context service.';
+}
+
+function inferTestFrameworks(files: readonly string[]): string[] {
+  const joined = files.join('\n').toLowerCase();
+  return [['jest', /jest\.config/], ['Vitest', /vitest\.config/], ['pytest', /pytest\.ini|conftest\.py/], ['Mocha', /mocha/]]
+    .filter(([, pattern]) => (pattern as RegExp).test(joined)).map(([name]) => name as string);
+}
+
+function inferBuildTools(files: readonly string[], packageManager: string | null): string[] {
+  const joined = files.join('\n').toLowerCase();
+  return [...new Set([packageManager, /tsconfig\.json/.test(joined) ? 'TypeScript' : null, /webpack/.test(joined) ? 'Webpack' : null, /vite\.config/.test(joined) ? 'Vite' : null].filter((value): value is string => Boolean(value)))];
 }

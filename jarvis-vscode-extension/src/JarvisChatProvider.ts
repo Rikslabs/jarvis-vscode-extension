@@ -3,14 +3,34 @@ import { OllamaClient } from './ollamaClient';
 import { RepositoryContextService } from './services/RepositoryContextService';
 import { ChatMessage, StatusState } from './types';
 import { PromptSecurityService } from './security/PromptSecurityService';
+import type { MissionTimelineViewModel } from './ui/mission/MissionTimeline';
+import {
+  HostToWebviewMessage,
+  isHostToWebviewMessage,
+  isWebviewToHostMessage,
+} from './ui/webviewMessageContract';
+import { randomBytes } from 'node:crypto';
+import type { EngineeringMemoryRequest, MissionActionRequest } from './ui/MissionActionBridge';
+import type { RepositorySearchRequest } from './ui/RepositorySearchController';
 
-export class JarvisChatProvider implements vscode.WebviewViewProvider {
+export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   public static readonly viewType = 'jarvis.chat';
   private _view?: vscode.WebviewView;
   private _messages: ChatMessage[] = [];
   private _status: StatusState = 'ready';
   private _activeRequest?: { controller: AbortController; promise: Promise<void> };
   private _conversationGeneration = 0;
+  private _timelineRevision = 0;
+  private _retainedTimeline?: Extract<HostToWebviewMessage, { type: 'missionTimeline' }>;
+  private _missionActionHandler?: (request: MissionActionRequest) => Promise<void> | void;
+  private _repositoryRefreshHandler?: (revision: number) => Promise<void> | void;
+  private _codeReviewHandler?: (revision: number, selectedFiles: readonly string[]) => Promise<void> | void;
+  private _codeReviewExportHandler?: (revision: number) => Promise<void> | void;
+  private _impactAnalysisHandler?: (revision: number, nodeId: string) => Promise<void> | void;
+  private _engineeringMemoryHandler?: (request: EngineeringMemoryRequest) => Promise<void> | void;
+  private _repositorySearchHandler?: (request: RepositorySearchRequest) => Promise<void> | void;
+  private _disposed = false;
+  private _viewGeneration = 0;
 
   constructor(
     private readonly _extensionUri: vscode.Uri,
@@ -19,11 +39,30 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     private readonly _promptSecurity = new PromptSecurityService()
   ) {}
 
+  public dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
+    this._viewGeneration++;
+    this._conversationGeneration++;
+    this._activeRequest?.controller.abort();
+    this._activeRequest = undefined;
+    this._view = undefined;
+    this._missionActionHandler = undefined;
+    this._repositoryRefreshHandler = undefined;
+    this._codeReviewHandler = undefined;
+    this._codeReviewExportHandler = undefined;
+    this._impactAnalysisHandler = undefined;
+    this._engineeringMemoryHandler = undefined;
+    this._repositorySearchHandler = undefined;
+  }
+
   public async sendPrompt(text: string): Promise<void> {
+    if (this._disposed) return;
     await this._handleSendMessage(text);
   }
 
   public async startNewMission(): Promise<void> {
+    if (this._disposed) return;
     this._conversationGeneration++;
     const active = this._activeRequest;
     if (active) {
@@ -60,8 +99,40 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
   }
 
   public showMissionError(error: unknown): void {
-    const message = error instanceof Error ? error.message : 'An unknown mission error occurred';
-    this._postMessage({ type: 'streamError', error: message });
+    void error;
+    this._postMessage({ type: 'streamError', error: 'The mission could not complete safely. Review JARVIS status and try again.' });
+  }
+
+  public showMissionTimeline(model: MissionTimelineViewModel): number {
+    const message = { type: 'missionTimeline' as const, revision: ++this._timelineRevision, model };
+    this._retainedTimeline = message;
+    this._postMessage(message);
+    return message.revision;
+  }
+
+  public setMissionActionHandler(handler: (request: MissionActionRequest) => Promise<void> | void): void {
+    this._missionActionHandler = handler;
+  }
+
+  public setRepositoryRefreshHandler(handler: (revision: number) => Promise<void> | void): void {
+    this._repositoryRefreshHandler = handler;
+  }
+
+  public setCodeReviewHandlers(review: (revision: number, selectedFiles: readonly string[]) => Promise<void> | void, exportReport: (revision: number) => Promise<void> | void): void {
+    this._codeReviewHandler = review;
+    this._codeReviewExportHandler = exportReport;
+  }
+
+  public setImpactAnalysisHandler(handler: (revision: number, nodeId: string) => Promise<void> | void): void {
+    this._impactAnalysisHandler = handler;
+  }
+
+  public setEngineeringMemoryHandler(handler: (request: EngineeringMemoryRequest) => Promise<void> | void): void {
+    this._engineeringMemoryHandler = handler;
+  }
+
+  public setRepositorySearchHandler(handler: (request: RepositorySearchRequest) => Promise<void> | void): void {
+    this._repositorySearchHandler = handler;
   }
 
   public resolveWebviewView(
@@ -69,16 +140,26 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     _context: vscode.WebviewViewResolveContext,
     _token: vscode.CancellationToken
   ): void {
+    if (this._disposed) return;
+    const viewGeneration = ++this._viewGeneration;
     this._view = webviewView;
+    webviewView.onDidDispose?.(() => {
+      if (this._view === webviewView) {
+        this._view = undefined;
+        this._viewGeneration++;
+      }
+    });
 
     webviewView.webview.options = {
       enableScripts: true,
-      localResourceRoots: [this._extensionUri],
+      localResourceRoots: [vscode.Uri.joinPath(this._extensionUri, 'media')],
     };
 
     webviewView.webview.html = this._getHtmlContent(webviewView.webview);
 
     webviewView.webview.onDidReceiveMessage(async (data) => {
+      if (this._disposed || viewGeneration !== this._viewGeneration || this._view !== webviewView) return;
+      if (!isWebviewToHostMessage(data)) return;
       switch (data.type) {
         case 'sendMessage':
           await this._handleSendMessage(data.text);
@@ -89,15 +170,49 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
         case 'checkHealth':
           await this._handleCheckHealth();
           break;
+        case 'missionTimelineAction':
+          if (data.action === 'refresh_repository') {
+            if (data.revision === this._timelineRevision) await this._repositoryRefreshHandler?.(data.revision);
+          } else {
+            await this._missionActionHandler?.({ action: data.action, revision: data.revision });
+          }
+          break;
+        case 'codeReviewRequest':
+          if (data.revision === this._timelineRevision) await this._codeReviewHandler?.(data.revision, data.selectedFiles);
+          break;
+        case 'codeReviewExport':
+          if (data.revision === this._timelineRevision) await this._codeReviewExportHandler?.(data.revision);
+          break;
+        case 'architectureImpactRequest':
+          if (data.revision === this._timelineRevision) await this._impactAnalysisHandler?.(data.revision, data.nodeId);
+          break;
+        case 'engineeringMemorySearch':
+          await this._engineeringMemoryHandler?.({ type: 'search', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, category: data.category, keyword: data.keyword });
+          break;
+        case 'engineeringMemoryState':
+          await this._engineeringMemoryHandler?.({ type: 'state', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, id: data.id, state: data.state });
+          break;
+        case 'engineeringMemorySave':
+          await this._engineeringMemoryHandler?.({ type: 'save', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, category: data.category, summary: data.summary });
+          break;
+        case 'repositorySearch':
+          await this._repositorySearchHandler?.({ type: 'search', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, query: data.query, category: data.category });
+          break;
+        case 'repositoryNavigate':
+          await this._repositorySearchHandler?.({ type: 'navigate', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, resultId: data.resultId });
+          break;
       }
     });
+
+    if (this._retainedTimeline) this._postMessage(this._retainedTimeline);
 
     // Initial health check
     this._checkHealthAndUpdateStatus();
   }
 
   private async _checkHealthAndUpdateStatus(): Promise<void> {
-    const healthy = await this._client.checkHealth();
+    let healthy = false;
+    try { healthy = await this._client.checkHealth(); } catch { /* Provider failures map to the sanitized unavailable state. */ }
     if (this._activeRequest) return;
     this._status = healthy ? 'ready' : 'model_unavailable';
     this._postMessage({
@@ -202,11 +317,10 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
       this._status = 'ready';
     } catch (error) {
       if (generation !== this._conversationGeneration || controller.signal.aborted) return;
-      const errorMessage =
-        error instanceof Error ? error.message : 'An unknown error occurred';
+      void error;
       this._postMessage({
         type: 'streamError',
-        error: errorMessage,
+        error: 'The request could not complete safely. No private error details were exposed.',
       });
       this._status = 'error';
     }
@@ -216,19 +330,27 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private _postMessage(message: any): void {
+  private _postMessage(message: HostToWebviewMessage): void {
+    if (!isHostToWebviewMessage(message)) return;
     this._view?.webview.postMessage(message);
   }
 
   private _getHtmlContent(webview: vscode.Webview): string {
     const nonce = this._getNonce();
+    const timelineScript = webview.asWebviewUri(
+      vscode.Uri.joinPath(this._extensionUri, 'media', 'missionTimeline.js')
+    );
+    const timelineStyle = webview.asWebviewUri(
+      vscode.Uri.joinPath(this._extensionUri, 'media', 'missionTimeline.css')
+    );
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+  <link rel="stylesheet" href="${timelineStyle}">
   <style nonce="${nonce}">
     :root {
       --bg-primary: var(--vscode-sideBar-background, #1e1e1e);
@@ -460,6 +582,10 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
       color: var(--text-secondary);
     }
 
+    .welcome.hidden {
+      display: none;
+    }
+
     .welcome h2 {
       font-size: 20px;
       color: var(--accent);
@@ -514,6 +640,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     <span class="status-text" id="statusText">Local Intelligence ready</span>
   </div>
 
+  <div id="missionTimelineRoot"></div>
+
   <div class="chat-container" id="chatContainer">
     <div class="welcome" id="welcome">
       <h2>JARVIS</h2>
@@ -527,9 +655,11 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
     <button id="newMissionBtn" class="secondary" title="New Mission">New</button>
   </div>
 
+  <script nonce="${nonce}" src="${timelineScript}"></script>
   <script nonce="${nonce}">
     (function() {
       const vscode = acquireVsCodeApi();
+      window.jarvisVscodeApi = vscode;
       const chatContainer = document.getElementById('chatContainer');
       const welcome = document.getElementById('welcome');
       const promptInput = document.getElementById('promptInput');
@@ -560,7 +690,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
       }
 
       function addMessage(message) {
-        welcome.style.display = 'none';
+        welcome.classList.add('hidden');
         const div = document.createElement('div');
         div.className = 'message ' + message.role;
         div.id = 'msg-' + message.id;
@@ -646,7 +776,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
 
       function clearMessages() {
         chatContainer.innerHTML = '';
-        welcome.style.display = 'flex';
+        welcome.classList.remove('hidden');
         currentAssistantMessage = null;
         isProcessing = false;
         updateInputState();
@@ -662,7 +792,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
         if (!text || isProcessing) return;
 
         promptInput.value = '';
-        promptInput.style.height = 'auto';
+        promptInput.rows = 1;
         isProcessing = true;
         updateInputState();
 
@@ -671,8 +801,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
 
       // Auto-resize textarea
       promptInput.addEventListener('input', function() {
-        this.style.height = 'auto';
-        this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+        this.rows = 1;
+        this.rows = Math.min(6, Math.max(1, Math.ceil(this.scrollHeight / 20)));
         updateInputState();
       });
 
@@ -692,6 +822,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
       // Handle messages from extension
       window.addEventListener('message', function(event) {
         const message = event.data;
+        if (!window.jarvisWebviewContract || !window.jarvisWebviewContract.isHostMessage(message)) return;
         switch (message.type) {
           case 'updateStatus':
             updateStatus(message.status);
@@ -726,12 +857,6 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider {
   }
 
   private _getNonce(): string {
-    let text = '';
-    const possible =
-      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    for (let i = 0; i < 64; i++) {
-      text += possible.charAt(Math.floor(Math.random() * possible.length));
-    }
-    return text;
+    return randomBytes(32).toString('base64');
   }
 }

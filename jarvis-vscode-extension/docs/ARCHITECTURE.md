@@ -1,109 +1,112 @@
-# JARVIS Architecture
+# Architecture
 
-## Overview
+## Authorities
 
-JARVIS is a local-first VS Code extension that combines streaming Ollama chat, repository intelligence, preview-first editing, and post-edit verification. The extension keeps model interaction separate from repository inspection, edit safety, and command execution.
+NightCode JARVIS keeps one production authority for each responsibility:
 
-`PromptSecurityService` is the shared policy boundary for model-bound repository context and persisted mission summaries. It omits sensitive paths, redacts likely secrets, and enforces line and UTF-8 byte limits before context reaches Ollama-facing services.
+| Responsibility | Authority |
+| --- | --- |
+| Mission lifecycle | Mission domain and `MissionStateMachine` |
+| Review and approval | `MissionReviewService` and host-owned approved mission |
+| Single-step execution | `MissionActionBridge` and `MissionExecutionEngine` |
+| Executor selection | Production `ExecutorRegistry` composition |
+| Engineering step orchestration | `EngineeringExecutor` |
+| Repository context | `RepositoryContextService` |
+| Repository projections | `RepositoryIntelligenceService` and controller |
+| Settings and commands | VS Code extension host |
+| Revision ordering | `JarvisChatProvider` timeline revision |
+| Persistence | Repository-owned stores using `PersistedRecord<T>` |
+| UI rendering | Presentation-only React webview |
 
-## Runtime components
+Compatibility commands continue to delegate to the existing `EngineeringAgent`; they do not create another timeline execution authority.
 
-```text
-VS Code Commands and Chat Webview
-                 |
-                 v
-        JarvisChatProvider
-          |             |
-          |             +-- RepositoryContextService
-          |                    - active file and selection
-          |                    - workspace and framework detection
-          |                    - filename and text search
-          |
-          +-- OllamaClient
-                 - configured-endpoint health checks
-                 - streaming chat requests
+## Production runtime chains
 
-Engineering Mission Commands
-      |
-      v
-EngineeringAgent
-  |-- RepositoryContextService
-  |     - bounded mission context
-  |
-  |-- EngineeringReasoner
-  |     - deterministic intent and impact analysis
-  |     - dependency, architecture, complexity, and risk assessment
-  |     - advisory implementation recommendations
-  |
-  |-- MissionPlanner
-  |     - structured JSON edit plans
-  |     - plan and path validation
-  |
-  |-- SafeEditService
-  |     - complete-content proposals
-  |     - dirty and changed-file checks
-  |     - in-memory diff previews
-  |     - approved WorkspaceEdit application
-  |
-  |-- VerificationService
-        - project-aware check selection
-        - Workspace Trust and execution approval gate
-        - whitelisted process execution
-        - timeout and output capture
-        - concise and full reports
-  |
-  +-- MissionMemoryService
-        - sanitized mission summaries
-        - bounded globalState persistence
-```
-
-`MissionController` remains as a compatibility facade for commands introduced in v0.3 and v0.4. It delegates orchestration to `EngineeringAgent` and has no independent workflow state.
-
-## Chat flow
-
-Normal chat builds a system prompt and bounded repository context, appends conversation history, and streams the Ollama response into the existing webview. Normal chat never starts an editing mission automatically.
-
-## Mission flow
-
-1. The user explicitly starts or plans an engineering mission.
-2. `EngineeringAgent` assigns a unique mission ID and collects repository context.
-3. `EngineeringReasoner` performs deterministic, read-only intent, dependency, architecture, impact, complexity, and risk analysis.
-4. `MissionPlanner` receives the reasoning as advisory context, asks Ollama for a structured plan, and validates it.
-5. `SafeEditService` generates complete proposed file contents.
-6. Proposed contents are exposed through an in-memory content provider and opened with `vscode.diff`.
-7. A modal dialog requests explicit approval.
-8. Approved changes are revalidated and submitted as a `WorkspaceEdit`.
-9. Approved target documents are saved.
-10. `VerificationService` runs applicable whitelisted checks.
-11. `EngineeringAgent` produces the final report and stores a sanitized summary through `MissionMemoryService`.
-
-## State model
-
-The in-memory mission states are:
+### Mission Workspace
 
 ```text
-idle
-collecting_context
-planning
-planned
-generating_changes
-preview_ready
-awaiting_approval
-applying
-verifying
-verified
-completed
-verification_failed
-cancelled
-error
+validated webview action
+  -> JarvisChatProvider
+  -> MissionActionBridge
+  -> MissionReviewService or MissionExecutionEngine
+  -> createExecutorRegistry()
+  -> EngineeringExecutor
+  -> repository context
+  -> proposal generation
+  -> SafeEdit
+  -> Verification
+  -> sanitized MissionStepResult
+  -> authoritative revision projection
 ```
 
-Source context, plans, proposals, and raw prompts are not persisted across extension reloads. Only bounded and sanitized final mission summaries are retained.
+One user action executes at most one approved mission step. The engine does not loop, retry, replan, or continue automatically.
 
-## Trust boundaries
+### Repository engineering data
 
-- Ollama may propose plans and file contents but cannot approve changes or select executable verification commands.
-- The reasoner operates only on collected in-memory context and cannot write files or execute commands.
-- Repository paths are normalized, workspace-bound, and revalidated before preview and apply.
-- Only the user can approve a `WorkspaceEdit`.
-- Verification commands come from fixed internal descriptors and never from prompts.
+```text
+RepositoryContextService
+  -> RepositoryIntelligenceService snapshot
+  -> architecture graph
+  -> code-review / impact / search projections
+  -> MissionActionBridge
+  -> validated timeline projection
+  -> presentation-only webview
+```
+
+Architecture, impact, code review, and search derive from the established snapshot. They do not create another scanner or read source contents for their UI projections.
+
+### Recovery
+
+```text
+approved host mission state
+  -> sanitized recovery checkpoint
+  -> PersistedRecord envelope
+  -> VS Code globalState
+  -> schema and repository validation
+  -> explicit host recovery command
+  -> restored projection without automatic execution
+```
+
+See [Recovery](RECOVERY.md).
+
+## Host and webview boundary
+
+The extension host owns mission state, settings, commands, repository identity, persistence, navigation, revisions, and execution. The webview receives bounded projections and sends only strictly validated action messages. It cannot submit mission objects, paths, executor payloads, settings, or arbitrary command identifiers.
+
+The webview uses a nonce-based Content Security Policy and media-only local resource roots. Rendered values use React text rendering rather than untrusted HTML insertion.
+
+## Persistence
+
+Persisted repositories use the shared envelope:
+
+```ts
+interface PersistedRecord<T> {
+  schema: string;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  payload: T;
+}
+```
+
+Each repository owns its payload validator, schema name, storage key, migration from supported legacy payloads, retention limit, and corruption handling. Unknown schemas, unsupported versions, and corrupt payloads are ignored or isolated without mutating unrelated repositories.
+
+Current persisted projections include bounded mission history, engineering memory, and mission recovery. Source contents, prompts, environment values, mutable executor objects, and raw exceptions are excluded.
+
+## Resource ownership
+
+Commands, listeners, output channels, webview providers, verification services, and provider resources are registered through the VS Code extension context and disposed on shutdown. Execution leases are scoped to one step and disposed on completion, failure, or workspace invalidation.
+
+Resource and performance budgets are documented in [Performance](PERFORMANCE.md).
+
+## Engineering constraints
+
+- One authority per responsibility.
+- Host-owned state and revisions.
+- Presentation-only webview.
+- Dependency injection at execution boundaries.
+- Deterministic domain behavior.
+- Bounded caches, collections, messages, output, and persistence.
+- Versioned storage and strict boundary validation.
+- No automatic mission continuation, retry, or replanning.
+- Packaged VSIX activation is required release evidence.

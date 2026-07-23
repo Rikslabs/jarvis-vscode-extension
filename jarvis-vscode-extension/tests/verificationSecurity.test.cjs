@@ -173,3 +173,23 @@ test('timeout termination and output capture limits remain enforced', async () =
     assert.ok(large.logs[0].stderr.length <= 2_000_000);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('disposing verification cancels an active child and cannot report success', async () => {
+  reset();
+  mode = 'hang';
+  const root = await project();
+  const service = new VerificationService(repository(root));
+  try {
+    const running = service.verify();
+    for (let attempt = 0; attempt < 100 && !activeVerificationChild; attempt++) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(activeVerificationChild);
+    service.dispose();
+    const report = await running;
+    assert.equal(report.status, 'cancelled');
+    assert.notEqual(report.status, 'passed');
+    await assert.rejects(service.verify(), /disposed/i);
+  } finally {
+    service.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -41,6 +41,7 @@ export class VerificationService implements vscode.Disposable {
   private activeChild?: ReturnType<typeof spawn>;
   private verificationInProgress = false;
   private cancelRequested = false;
+  private disposed = false;
   private readonly approvedWorkspaceExecutions = new Set<string>();
 
   constructor(
@@ -49,6 +50,9 @@ export class VerificationService implements vscode.Disposable {
   ) {}
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.cancel();
     this.output.dispose();
   }
 
@@ -57,6 +61,9 @@ export class VerificationService implements vscode.Disposable {
     capturedWorkspaceRoot?: string,
     capturedFrameworks?: string[]
   ): Promise<VerificationReport> {
+    if (this.disposed) {
+      throw new Error('Verification service is disposed.');
+    }
     if (this.verificationInProgress) {
       throw new Error('A verification run is already in progress.');
     }
