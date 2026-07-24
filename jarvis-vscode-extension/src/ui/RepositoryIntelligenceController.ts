@@ -107,7 +107,10 @@ export class RepositoryIntelligenceController {
     this.host.publishImpactAnalysis(undefined);
     this.host.publishRepositoryIntelligence(this.intelligence.loading('workspace'));
     const previous = this.activeRefresh;
-    if (previous) await previous;
+    if (previous) {
+      await previous;
+      if (this.activeRefresh === previous) this.activeRefresh = undefined;
+    }
     await this.refresh();
   }
 }
