@@ -40,6 +40,7 @@ test('strict message schemas reject unknown, malformed, and forged messages', ()
   assert.equal(isWebviewToHostMessage({ type: 'missionTimelineAction', action: 'approve', revision: 2 }), true);
   assert.equal(isWebviewToHostMessage({ type: 'missionTimelineAction', action: 'retry', revision: 2 }), true);
   assert.equal(isWebviewToHostMessage({ type: 'missionTimelineAction', action: 'refresh_repository', revision: 2 }), true);
+  assert.equal(isHostToWebviewMessage({ type: 'missionTimeline', revision: 2, model: { mission: null, availableActions: ['refresh_repository'] } }), true);
   assert.equal(isWebviewToHostMessage({ type: 'codeReviewRequest', revision: 2, selectedFiles: ['src/a.ts'] }), true);
   assert.equal(isWebviewToHostMessage({ type: 'codeReviewRequest', revision: 2, selectedFiles: ['src/a.ts'], prompt: 'forged' }), false);
   assert.equal(isWebviewToHostMessage({ type: 'codeReviewExport', revision: 2 }), true);

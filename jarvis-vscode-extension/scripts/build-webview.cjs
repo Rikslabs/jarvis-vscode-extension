@@ -4,6 +4,7 @@ const { build } = require('esbuild');
 const projectRoot = path.resolve(__dirname, '..');
 
 build({
+  absWorkingDir: projectRoot,
   entryPoints: [path.join(projectRoot, 'src', 'ui', 'missionTimelineEntry.tsx')],
   bundle: true,
   format: 'iife',

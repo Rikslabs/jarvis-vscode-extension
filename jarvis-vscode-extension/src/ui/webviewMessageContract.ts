@@ -90,7 +90,7 @@ function isTimelineModel(value: unknown): value is MissionTimelineViewModel {
   if ('approved' in value && typeof value.approved !== 'boolean') return false;
   if (value.review !== undefined && !isReview(value.review)) return false;
   if (value.stepResults !== undefined && !isStepResults(value.stepResults)) return false;
-  if (value.availableActions !== undefined && (!Array.isArray(value.availableActions) || value.availableActions.length > 10 || !value.availableActions.every((item) => ['approve', 'reject', 'start', 'pause', 'resume', 'cancel', 'retry', 'open_history', 'execute_next'].includes(String(item))))) return false;
+  if (value.availableActions !== undefined && (!Array.isArray(value.availableActions) || value.availableActions.length > 10 || !value.availableActions.every((item) => ['approve', 'reject', 'start', 'pause', 'resume', 'cancel', 'retry', 'open_history', 'execute_next', 'refresh_repository'].includes(String(item))))) return false;
   if (value.actionFeedback !== undefined && (!isRecord(value.actionFeedback) || !hasOnlyKeys(value.actionFeedback, ['kind', 'message']) ||
     !['success', 'blocked', 'failure'].includes(String(value.actionFeedback.kind)) || typeof value.actionFeedback.message !== 'string')) return false;
   if (value.actionRunning !== undefined && typeof value.actionRunning !== 'boolean') return false;
