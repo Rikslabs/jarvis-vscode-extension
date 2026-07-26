@@ -68,6 +68,7 @@ export function toMissionTimelineViewModel(mission: EngineeringMission | undefin
   return {
     mission: {
       id: mission.id, title: mission.title, objective: mission.objective,
+      missionType: 'execution',
       createdAt: mission.startedAt, updatedAt: mission.completedAt ?? mission.startedAt,
       status: missionStatus, steps,
       currentStepId: activeIndex === null || terminalCompleted ? null : steps[activeIndex].id,

@@ -23,6 +23,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
   private _timelineRevision = 0;
   private _retainedTimeline?: Extract<HostToWebviewMessage, { type: 'missionTimeline' }>;
   private _missionActionHandler?: (request: MissionActionRequest) => Promise<void> | void;
+  private _planEngineeringMissionHandler?: (objective: string) => Promise<string>;
   private _repositoryRefreshHandler?: (revision: number) => Promise<void> | void;
   private _codeReviewHandler?: (revision: number, selectedFiles: readonly string[]) => Promise<void> | void;
   private _codeReviewExportHandler?: (revision: number) => Promise<void> | void;
@@ -37,7 +38,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     private readonly _extensionUri: vscode.Uri,
     private readonly _client = new OllamaClient(),
     private readonly _repositoryContext = new RepositoryContextService(),
-    private readonly _promptSecurity = new PromptSecurityService()
+    private readonly _promptSecurity = new PromptSecurityService(),
+    private readonly _logger?: { readonly info: (message: string) => void }
   ) {}
 
   public dispose(): void {
@@ -49,6 +51,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     this._activeRequest = undefined;
     this._view = undefined;
     this._missionActionHandler = undefined;
+    this._planEngineeringMissionHandler = undefined;
     this._repositoryRefreshHandler = undefined;
     this._codeReviewHandler = undefined;
     this._codeReviewExportHandler = undefined;
@@ -115,6 +118,14 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     this._missionActionHandler = handler;
   }
 
+  /**
+   * Registers the future engineering-mission planning entry point.
+   * The chat path intentionally does not invoke it yet.
+   */
+  public setPlanEngineeringMissionHandler(handler: (objective: string) => Promise<string>): void {
+    this._planEngineeringMissionHandler = handler;
+  }
+
   public setRepositoryRefreshHandler(handler: (revision: number) => Promise<void> | void): void {
     this._repositoryRefreshHandler = handler;
   }
@@ -177,6 +188,9 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         case 'sendMessage':
           await this._handleSendMessage(data.text);
           break;
+        case 'composerMessage':
+          await this._handleSendMessage(data.text, data.mode);
+          break;
         case 'newMission':
           await this.startNewMission();
           break;
@@ -207,6 +221,29 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
           break;
         case 'engineeringMemorySave':
           await this._engineeringMemoryHandler?.({ type: 'save', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, category: data.category, summary: data.summary });
+          break;
+        case 'engineeringMemoryUse':
+          if (data.revision === this._timelineRevision) {
+            const summary = this._promptSecurity.sanitizeText(data.summary, { maxLines: 8, maxBytes: 500 }).value.trim();
+            if (summary) {
+              const prefix = data.intent === 'plan'
+                ? 'Prepare a plan using this repository memory as context:'
+                : data.intent === 'act'
+                  ? 'Prepare an actionable change using this repository memory as context:'
+                  : 'Use this repository memory as context:';
+              this._postMessage({ type: 'composerDraft', text: `${prefix}\n\n“${summary}”`, sourceType: 'memory', sourceTitle: summary });
+            }
+          }
+          break;
+        case 'historyContinue':
+          if (data.revision === this._timelineRevision) {
+            const title = this._promptSecurity.sanitizeText(data.title, { maxLines: 4, maxBytes: 160 }).value.trim();
+            const summary = this._promptSecurity.sanitizeText(data.stepSummary, { maxLines: 8, maxBytes: 500 }).value.trim();
+            const diagnostics = data.diagnostics
+              .map((item) => this._promptSecurity.sanitizeText(item, { maxLines: 4, maxBytes: 500 }).value.trim())
+              .filter(Boolean).join('\n- ');
+            if (title && summary) this._postMessage({ type: 'composerDraft', text: `Continue this previous mission using the current repository state.\n\nOriginal objective:\n“${title}”\n\nPrevious summary:\n“${summary}”${diagnostics ? `\n\nPrevious findings:\n- ${diagnostics}` : ''}\n\nRe-evaluate previous findings and create a new plan before any action.`, sourceType: 'history', sourceTitle: title });
+          }
           break;
         case 'repositorySearch':
           await this._repositorySearchHandler?.({ type: 'search', revision: data.revision, repositoryId: data.repositoryId, repositoryFingerprint: data.repositoryFingerprint, query: data.query, category: data.category });
@@ -241,7 +278,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     await this._checkHealthAndUpdateStatus();
   }
 
-  private async _handleSendMessage(text: string): Promise<void> {
+  private async _handleSendMessage(text: string, mode?: 'send' | 'plan' | 'act'): Promise<void> {
     if (!text.trim()) return;
     if (this._activeRequest) {
       this._postMessage({
@@ -252,7 +289,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     }
     const generation = this._conversationGeneration;
     const controller = new AbortController();
-    const operation = this._executeSendMessage(text, generation, controller);
+    const operation = this._executeSendMessage(text, generation, controller, mode);
     const active = { controller, promise: operation };
     this._activeRequest = active;
     try {
@@ -265,8 +302,12 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
   private async _executeSendMessage(
     text: string,
     generation: number,
-    controller: AbortController
+    controller: AbortController,
+    mode?: 'send' | 'plan' | 'act'
   ): Promise<void> {
+    const started = Date.now();
+    const timing = (stage: string): void => this._logger?.info(`[ChatTiming] ${stage}: ${Date.now() - started} ms`);
+    timing('request received');
     const safeUserText = this._promptSecurity.sanitizeText(text, {
       maxLines: 300,
       maxBytes: 100_000,
@@ -289,13 +330,35 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     this._postMessage({ type: 'updateStatus', status: this._status });
 
     try {
+      if (this._planEngineeringMissionHandler && (mode === 'plan' || mode === 'act' || (mode === undefined && isEngineeringRequest(safeUserText)))) {
+        await this._planEngineeringMissionHandler(safeUserText);
+        if (generation !== this._conversationGeneration) return;
+
+        const acknowledgement: ChatMessage = {
+          id: Date.now().toString(),
+          role: 'assistant',
+          content: 'Mission planned. Review it in Mission Control.',
+          timestamp: Date.now(),
+        };
+        this._messages.push(acknowledgement);
+        this._postMessage({ type: 'streamComplete', message: acknowledgement });
+        this._status = 'ready';
+        this._postMessage({ type: 'updateStatus', status: this._status });
+        return;
+      }
+
       const systemPrompt = await this._client.getSystemPrompt();
-      const repositoryContext =
-        await this._repositoryContext.buildRepositoryContext(safeUserText);
+      timing('routing complete');
+      const casualChat = isCasualChatRequest(safeUserText);
+      const repositoryContext = casualChat
+        ? ''
+        : await this._repositoryContext.buildRepositoryContext(safeUserText);
+      timing('context collection complete');
+      const recentMessages = this._messages.slice(-12);
       const ollamaMessages = [
         { role: 'system' as const, content: systemPrompt },
-        { role: 'system' as const, content: repositoryContext },
-        ...this._messages.map((m) => ({
+        ...(repositoryContext ? [{ role: 'system' as const, content: repositoryContext }] : []),
+        ...recentMessages.map((m) => ({
           role: m.role as 'user' | 'assistant',
           content: this._promptSecurity.sanitizeText(m.content, {
             maxLines: 500,
@@ -313,7 +376,10 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
           type: 'streamToken',
           token,
         });
-      }, controller.signal);
+      }, controller.signal, mode === 'plan' || mode === 'act'
+        ? undefined
+        : { numPredict: casualChat ? 192 : 768 });
+      timing('provider response complete');
 
       if (generation !== this._conversationGeneration) return;
 
@@ -329,6 +395,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         type: 'streamComplete',
         message: assistantMessage,
       });
+      timing('response published');
 
       this._status = 'ready';
     } catch (error) {
@@ -369,14 +436,15 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
   <link rel="stylesheet" href="${timelineStyle}">
   <style nonce="${nonce}">
     :root {
-      --bg-primary: var(--vscode-sideBar-background, #1e1e1e);
-      --bg-secondary: var(--vscode-editor-background, #252526);
-      --text-primary: var(--vscode-editor-foreground, #cccccc);
-      --text-secondary: var(--vscode-descriptionForeground, #969696);
-      --accent: var(--vscode-focusBorder, #007acc);
-      --border: var(--vscode-panel-border, #3c3c3c);
-      --user-bubble: var(--vscode-textBlockQuote-background, #2a2d2e);
-      --assistant-bubble: var(--vscode-editor-background, #1e1e1e);
+       --bg-primary: var(--vscode-sideBar-background, #07111d);
+       --bg-secondary: var(--vscode-editor-background, #0d1724);
+       --text-primary: var(--vscode-editor-foreground, #dbeaff);
+       --text-secondary: var(--vscode-descriptionForeground, #8296ad);
+       --accent: var(--vscode-focusBorder, #43d9ff);
+       --accent-blue: #6c7dff;
+       --border: var(--vscode-panel-border, #23364f);
+       --user-bubble: #1d3970;
+       --assistant-bubble: rgba(13, 24, 40, .92);
       --error-color: var(--vscode-errorForeground, #f48771);
       --success-color: #4ec9b0;
       --warning-color: #cca700;
@@ -391,7 +459,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     body {
       font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
       font-size: var(--vscode-font-size, 13px);
-      background-color: var(--bg-primary);
+       background: radial-gradient(circle at 10% 0%, rgba(67,217,255,.07), transparent 34%), var(--bg-primary);
       color: var(--text-primary);
       height: 100vh;
       display: flex;
@@ -400,15 +468,18 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     }
 
     .header {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
+       padding: 16px 18px 13px;
+       border-bottom: 1px solid rgba(67,217,255,.16);
+       background: rgba(8, 17, 30, .72);
+       box-shadow: 0 8px 24px rgba(0,0,0,.16);
       flex-shrink: 0;
     }
 
     .header h1 {
       font-size: 16px;
       font-weight: 600;
-      color: var(--accent);
+       color: var(--accent);
+       text-shadow: 0 0 18px rgba(67,217,255,.38);
       letter-spacing: 0.5px;
     }
 
@@ -422,9 +493,10 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 16px;
+       padding: 7px 18px;
       font-size: 11px;
-      border-bottom: 1px solid var(--border);
+       border-bottom: 1px solid rgba(67,217,255,.1);
+       background: rgba(4, 10, 18, .42);
       flex-shrink: 0;
     }
 
@@ -435,8 +507,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       flex-shrink: 0;
     }
 
-    .status-indicator.ready { background-color: var(--success-color); }
-    .status-indicator.thinking { background-color: var(--warning-color); animation: pulse 1s infinite; }
+     .status-indicator.ready { background-color: var(--success-color); box-shadow: 0 0 10px rgba(78,201,176,.7); }
+     .status-indicator.thinking { background-color: var(--warning-color); animation: pulse 1s infinite; box-shadow: 0 0 10px rgba(255,193,92,.55); }
     .status-indicator.model_unavailable { background-color: var(--error-color); }
     .status-indicator.error { background-color: var(--error-color); }
 
@@ -450,32 +522,39 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     }
 
     .chat-container {
-      flex: 1;
+      flex: 1 1 50%;
+      min-height: 0;
       overflow-y: auto;
-      padding: 12px 16px;
+       padding: 18px 18px 28px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+       gap: 16px;
+       scroll-behavior: smooth;
     }
 
     .message {
-      max-width: 100%;
-      padding: 10px 14px;
-      border-radius: 8px;
+       max-width: min(92%, 720px);
+       padding: 13px 15px;
+       border-radius: 12px;
       line-height: 1.5;
       word-wrap: break-word;
       white-space: pre-wrap;
     }
 
     .message.user {
-      background-color: var(--user-bubble);
-      border: 1px solid var(--border);
+       background: linear-gradient(135deg, #294ca2, #17306c);
+       border: 1px solid rgba(123,163,255,.42);
+       border-bottom-right-radius: 4px;
+       box-shadow: 0 8px 22px rgba(0,0,0,.18);
       align-self: flex-end;
     }
 
     .message.assistant {
-      background-color: var(--assistant-bubble);
-      border: 1px solid var(--border);
+       background: linear-gradient(145deg, rgba(17,32,52,.96), rgba(9,19,33,.96));
+       border: 1px solid rgba(67,217,255,.16);
+       border-left: 2px solid rgba(67,217,255,.72);
+       border-bottom-left-radius: 4px;
+       box-shadow: 0 10px 26px rgba(0,0,0,.2);
       align-self: flex-start;
     }
 
@@ -484,7 +563,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.5px;
-      color: var(--text-secondary);
+       color: var(--accent);
+       letter-spacing: .12em;
       margin-bottom: 4px;
     }
 
@@ -503,17 +583,19 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     .message .content code {
       font-family: var(--vscode-editor-font-family, 'Consolas', 'Courier New', monospace);
       font-size: 12px;
-      background-color: var(--bg-primary);
+       background: #050c16;
+       border: 1px solid rgba(67,217,255,.12);
       padding: 1px 4px;
       border-radius: 3px;
     }
 
     .message .content pre {
       background-color: var(--bg-primary);
-      padding: 10px;
-      border-radius: 6px;
+       padding: 13px;
+       border-radius: 9px;
       overflow-x: auto;
-      margin: 8px 0;
+       margin: 10px 0;
+       box-shadow: inset 0 1px rgba(255,255,255,.03);
     }
 
     .message .content pre code {
@@ -522,21 +604,37 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     }
 
     .input-area {
-      padding: 12px 16px;
-      border-top: 1px solid var(--border);
+       padding: 14px 18px 16px;
+       border-top: 1px solid rgba(67,217,255,.16);
+       background: rgba(7, 16, 28, .88);
+       box-shadow: 0 -10px 28px rgba(0,0,0,.2);
       flex-shrink: 0;
       display: flex;
       gap: 8px;
       align-items: flex-end;
+      flex-wrap: wrap;
+    }
+
+    #missionTimelineRoot {
+      flex: 1 1 50%;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    #missionTimelineRoot > * {
+      min-width: 0;
     }
 
     .input-area textarea {
       flex: 1;
-      background-color: var(--bg-secondary);
+      min-width: 120px;
+       background: rgba(13, 27, 45, .92);
       color: var(--text-primary);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 12px;
+       border: 1px solid #29425f;
+       border-radius: 10px;
+       padding: 10px 13px;
+       box-shadow: inset 0 1px rgba(255,255,255,.03);
       font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
       font-size: var(--vscode-font-size, 13px);
       resize: none;
@@ -545,20 +643,38 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       outline: none;
     }
 
+    .composer-source {
+      flex: 0 0 100%;
+      display: none;
+      min-width: 0;
+      margin: 0 0 6px;
+      padding: 5px 8px;
+      border-left: 2px solid var(--accent);
+      color: var(--text-secondary);
+      font-size: 11px;
+      overflow: hidden;
+    }
+
+    .composer-source.visible { display: block; }
+    .composer-source strong { color: var(--text-primary); margin-right: 6px; }
+    .composer-source span { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
+
     .input-area textarea:focus {
-      border-color: var(--accent);
+       border-color: var(--accent);
+       box-shadow: 0 0 0 2px rgba(67,217,255,.12), 0 0 20px rgba(67,217,255,.1);
     }
 
     .input-area textarea::placeholder {
-      color: var(--text-secondary);
+       color: #66809c;
     }
 
     .input-area button {
-      background-color: var(--accent);
+       background: linear-gradient(135deg, var(--accent-blue), #26b9e8);
       color: #ffffff;
       border: none;
-      border-radius: 6px;
-      padding: 8px 16px;
+       border-radius: 9px;
+       padding: 9px 14px;
+       font-weight: 600;
       font-size: 13px;
       cursor: pointer;
       white-space: nowrap;
@@ -566,6 +682,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       display: flex;
       align-items: center;
       gap: 4px;
+      flex: 0 0 auto;
     }
 
     .input-area button:hover {
@@ -584,7 +701,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     }
 
     .input-area button.secondary:hover {
-      background-color: var(--user-bubble);
+       background: rgba(67,217,255,.08);
+       border-color: rgba(67,217,255,.35);
     }
 
     .welcome {
@@ -617,8 +735,11 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     .error-message {
       color: var(--error-color);
       padding: 8px 12px;
-      background-color: rgba(244, 135, 113, 0.1);
-      border-radius: 6px;
+       background: rgba(244, 135, 113, 0.08);
+       border: 1px solid rgba(244,135,113,.2);
+       border-left: 2px solid var(--error-color);
+       border-radius: 8px;
+       box-shadow: 0 6px 16px rgba(0,0,0,.14);
       font-size: 12px;
     }
 
@@ -666,8 +787,11 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
   </div>
 
   <div class="input-area">
+    <div id="composerSource" class="composer-source" aria-live="polite"><strong></strong><span></span></div>
     <textarea id="promptInput" placeholder="Ask JARVIS..." rows="1"></textarea>
     <button id="sendBtn" title="Send">Send</button>
+    <button id="planBtn" class="secondary" title="Plan">Plan</button>
+    <button id="actBtn" class="secondary" title="Act">Act</button>
     <button id="newMissionBtn" class="secondary" title="New Mission">New</button>
   </div>
 
@@ -679,13 +803,25 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       const chatContainer = document.getElementById('chatContainer');
       const welcome = document.getElementById('welcome');
       const promptInput = document.getElementById('promptInput');
+      const composerSource = document.getElementById('composerSource');
       const sendBtn = document.getElementById('sendBtn');
+      const planBtn = document.getElementById('planBtn');
+      const actBtn = document.getElementById('actBtn');
       const newMissionBtn = document.getElementById('newMissionBtn');
       const statusIndicator = document.getElementById('statusIndicator');
       const statusText = document.getElementById('statusText');
 
       let isProcessing = false;
       let currentAssistantMessage = null;
+      let composerDraftSource = { sourceType: 'manual', sourceTitle: '' };
+
+      function updateComposerSource(sourceType, sourceTitle) {
+        composerDraftSource = { sourceType: sourceType || 'manual', sourceTitle: sourceTitle || '' };
+        const label = composerDraftSource.sourceType === 'history' ? 'History' : composerDraftSource.sourceType === 'memory' ? 'Memory' : '';
+        composerSource.classList.toggle('visible', Boolean(label && composerDraftSource.sourceTitle && promptInput.value));
+        composerSource.querySelector('strong').textContent = label;
+        composerSource.querySelector('span').textContent = composerDraftSource.sourceTitle;
+      }
 
       function updateStatus(status) {
         statusIndicator.className = 'status-indicator ' + status;
@@ -782,6 +918,13 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         updateInputState();
       }
 
+      function setComposerDraft(text) {
+        promptInput.value = text;
+        promptInput.rows = Math.min(6, Math.max(1, Math.ceil(promptInput.scrollHeight / 20)));
+        promptInput.focus();
+        updateInputState();
+      }
+
       function showBusy(error) {
         const div = document.createElement('div');
         div.className = 'error-message';
@@ -795,6 +938,8 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         welcome.classList.remove('hidden');
         currentAssistantMessage = null;
         isProcessing = false;
+        updateComposerSource('manual', '');
+        promptInput.value = '';
         updateInputState();
       }
 
@@ -803,7 +948,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         sendBtn.disabled = isProcessing || !promptInput.value.trim();
       }
 
-      function sendMessage() {
+      function sendMessage(mode) {
         const text = promptInput.value.trim();
         if (!text || isProcessing) return;
 
@@ -812,7 +957,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         isProcessing = true;
         updateInputState();
 
-        vscode.postMessage({ type: 'sendMessage', text });
+        vscode.postMessage({ type: 'composerMessage', mode, text });
       }
 
       // Auto-resize textarea
@@ -820,16 +965,19 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
         this.rows = 1;
         this.rows = Math.min(6, Math.max(1, Math.ceil(this.scrollHeight / 20)));
         updateInputState();
+        if (!this.value.trim()) updateComposerSource('manual', '');
       });
 
       promptInput.addEventListener('keydown', function(e) {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
-          sendMessage();
+          sendMessage('send');
         }
       });
 
-      sendBtn.addEventListener('click', sendMessage);
+      sendBtn.addEventListener('click', () => sendMessage('send'));
+      planBtn.addEventListener('click', () => sendMessage('plan'));
+      actBtn.addEventListener('click', () => sendMessage('act'));
 
       newMissionBtn.addEventListener('click', function() {
         vscode.postMessage({ type: 'newMission' });
@@ -855,6 +1003,10 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
           case 'streamError':
             streamError(message.error);
             break;
+          case 'composerDraft':
+            setComposerDraft(message.text);
+            updateComposerSource(message.sourceType, message.sourceTitle);
+            break;
           case 'chatBusy':
             showBusy(message.error);
             break;
@@ -875,4 +1027,25 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
   private _getNonce(): string {
     return randomBytes(32).toString('base64');
   }
+}
+
+export function isCasualChatRequest(value: string): boolean {
+  const text = value.toLowerCase().replace(/[^a-z0-9? ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(hey(?: jarvis)?|hello(?: jarvis)?|hi(?: jarvis)?|how are you\??|what can you do\??|thanks|thank you)$/.test(text);
+}
+
+function isEngineeringRequest(value: string): boolean {
+  const text = value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!text) return false;
+  return [
+    /\banaly[sz]e (?:this )?repository\b/,
+    /\bidentify (?:the )?(?:main )?entry points?\b/,
+    /\binspect (?:the )?(?:repository|architecture|dependencies)\b/,
+    /\binvestigate (?:the )?(?:bug|issue)\b/,
+    /\bdiagnose (?:the )?(?:bug|issue|problem)\b/,
+    /\breview (?:the )?(?:repository|codebase|code)\b/,
+    /\bplan (?:the )?(?:implementation|changes?)\b/,
+    /\banaly[sz]e impact\b/,
+    /\bdo not modify (?:any )?files?\b/,
+  ].some((pattern) => pattern.test(text));
 }

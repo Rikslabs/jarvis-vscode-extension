@@ -4,6 +4,7 @@ import type { OllamaClient } from '../ollamaClient';
 import type { PlannedMission } from '../planner/MissionAnalysis';
 import type { RepositoryContextService } from '../services/RepositoryContextService';
 import { SafeEditService } from '../services/SafeEditService';
+import { EditorRevealService } from '../services/EditorRevealService';
 import type { VerificationService } from '../services/VerificationService';
 import { createExecutorRegistry } from '../execution/ExecutorRegistryComposition';
 import { ENGINEERING_EXECUTION_EVENT_SINK, type EngineeringExecutionEventSink } from '../execution/EngineeringExecutor';
@@ -44,7 +45,7 @@ export class EngineeringExecutionLeaseFactory implements MissionExecutionLeaseFa
       throw new Error('The engineering plan or workspace context is unavailable.');
     }
     const createSafeEdit = this.dependencies.createSafeEdit ??
-      ((client, root, activePath) => new SafeEditService(client, root, activePath));
+      ((client, root, activePath) => new SafeEditService(client, root, activePath, undefined, new EditorRevealService(root)));
     const safeEdit = createSafeEdit(
       this.dependencies.client,
       vscode.Uri.file(workspaceRoot),

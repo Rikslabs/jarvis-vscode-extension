@@ -7,7 +7,7 @@ export function filterMissionHistory(records: readonly MissionHistoryRecord[], f
   return filter === 'all' ? records : records.filter((record) => record.outcome === filter);
 }
 
-export function MissionHistory({ records }: { readonly records: readonly MissionHistoryRecord[] }): React.JSX.Element | null {
+export function MissionHistory({ records, onContinue }: { readonly records: readonly MissionHistoryRecord[]; readonly onContinue?: (record: MissionHistoryRecord) => void }): React.JSX.Element | null {
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const filtered = useMemo(() => filterMissionHistory(records, filter), [filter, records]);
@@ -29,6 +29,7 @@ export function MissionHistory({ records }: { readonly records: readonly Mission
       ))}</ul>
       {selected && <article className="history-detail">
         <header><strong>{selected.title}</strong><span>{formatDuration(selected.durationMs)}</span></header>
+        <div className="history-detail-actions"><button onClick={() => setSelectedId(selected.missionId)}>Open</button><button onClick={() => onContinue?.(selected)}>Continue</button></div>
         <p>{selected.stepSummary}</p>
         <dl>
           <div><dt>Mission ID</dt><dd>{selected.missionId}</dd></div>

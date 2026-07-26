@@ -37,11 +37,11 @@ export function activate(context: vscode.ExtensionContext): void {
 function activateJarvis(context: vscode.ExtensionContext): void {
   const output = new JarvisOutputService();
   context.subscriptions.push(output);
-  // Register the webview sidebar provider
-  const provider = new JarvisChatProvider(context.extensionUri);
-  context.subscriptions.push(provider);
   const repositoryContext = new RepositoryContextService();
-  const client = new OllamaClient();
+  const client = new OllamaClient(output);
+  // Register the webview sidebar provider
+  const provider = new JarvisChatProvider(context.extensionUri, client, repositoryContext, undefined, output);
+  context.subscriptions.push(provider);
   const engineeringAgent = EngineeringAgent.create(
     context,
     repositoryContext,
@@ -76,6 +76,11 @@ function activateJarvis(context: vscode.ExtensionContext): void {
   actionBridge.publishSettings(settings);
   provider.setMissionActionHandler((request) => actionBridge.handle(request));
   const timelinePublisher = new MissionTimelinePublisher(actionBridge, engineeringAgent);
+  provider.setPlanEngineeringMissionHandler(async (objective) => {
+    const result = await missionController.planMission(objective);
+    timelinePublisher.publish();
+    return result;
+  });
   timelinePublisher.publish();
   const repositoryIntelligence = new RepositoryIntelligenceController(
     actionBridge,

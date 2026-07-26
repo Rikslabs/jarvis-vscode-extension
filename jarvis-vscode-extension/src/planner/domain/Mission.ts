@@ -24,6 +24,8 @@ export type MissionStepStatus =
   typeof MissionStepStatus[keyof typeof MissionStepStatus];
 
 export type MissionMetadata = Readonly<Record<string, unknown>>;
+export type MissionType = 'analysis' | 'execution';
+import type { MissionFindings } from './MissionFindings';
 
 export interface MissionStep {
   readonly id: string;
@@ -42,6 +44,8 @@ export interface Mission {
   readonly id: string;
   readonly title: string;
   readonly objective: string;
+  readonly missionType: MissionType;
+  readonly findings?: MissionFindings;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly status: MissionStatus;
@@ -63,6 +67,8 @@ export interface CreateMissionInput {
   id: string;
   title: string;
   objective: string;
+  missionType?: MissionType;
+  findings?: MissionFindings;
   steps?: readonly MissionStep[];
   metadata?: MissionMetadata;
   createdAt?: string;
@@ -89,6 +95,8 @@ export function createMission(input: CreateMissionInput): Mission {
     id: input.id,
     title: input.title,
     objective: input.objective,
+    missionType: input.missionType ?? 'execution',
+    ...(input.findings ? { findings: input.findings } : {}),
     createdAt,
     updatedAt: createdAt,
     status: MissionStatus.Draft,

@@ -1,9 +1,12 @@
 import { Mission, MissionStep } from './Mission';
+import { validateMissionFindings } from './MissionFindings';
 
 export type MissionValidationErrorCode =
   | 'empty_mission_id'
   | 'empty_mission_title'
   | 'empty_mission_objective'
+  | 'invalid_mission_type'
+  | 'invalid_findings'
   | 'empty_step_id'
   | 'empty_step_title'
   | 'duplicate_mission_id'
@@ -52,6 +55,12 @@ export function validateMission(mission: Mission): MissionValidationResult {
       message: 'Mission objective must not be empty.',
       missionId: mission.id,
     });
+  }
+  if (mission.missionType !== 'analysis' && mission.missionType !== 'execution') {
+    errors.push({ code: 'invalid_mission_type', message: 'Mission type must be analysis or execution.', missionId: mission.id });
+  }
+  if (mission.findings !== undefined && !validateMissionFindings(mission.findings)) {
+    errors.push({ code: 'invalid_findings', message: 'Mission findings are malformed or unsafe.', missionId: mission.id });
   }
   errors.push(...validateSteps(mission.steps, mission.id));
   if (

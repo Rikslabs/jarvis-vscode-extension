@@ -5,6 +5,7 @@ import {
   MissionTimelineAction,
   MissionTimelineViewModel,
 } from './mission/MissionTimeline';
+import type { MissionHistoryRecord } from '../services/MissionHistoryRepository';
 import { isFreshTimelineMessage, isHostToWebviewMessage } from './webviewMessageContract';
 import './mission/MissionTimeline.css';
 
@@ -45,9 +46,11 @@ if (rootElement) {
     const onMemorySearch = (category: string | undefined, keyword: string): void => window.jarvisVscodeApi.postMessage({ type: 'engineeringMemorySearch', repositoryId: model.engineeringMemory?.repositoryId, repositoryFingerprint: model.engineeringMemory?.repositoryFingerprint, category, keyword, revision });
     const onMemoryStateChange = (id: string, state: 'active' | 'archived'): void => window.jarvisVscodeApi.postMessage({ type: 'engineeringMemoryState', repositoryId: model.engineeringMemory?.repositoryId, repositoryFingerprint: model.engineeringMemory?.repositoryFingerprint, id, state, revision });
     const onMemorySave = (category: 'architecture_decision' | 'preference', summary: string): void => window.jarvisVscodeApi.postMessage({ type: 'engineeringMemorySave', repositoryId: model.engineeringMemory?.repositoryId, repositoryFingerprint: model.engineeringMemory?.repositoryFingerprint, category, summary, revision });
+    const onMemoryUse = (summary: string, intent: 'use' | 'plan' | 'act'): void => window.jarvisVscodeApi.postMessage({ type: 'engineeringMemoryUse', intent, summary, revision });
+    const onHistoryContinue = (record: MissionHistoryRecord): void => window.jarvisVscodeApi.postMessage({ type: 'historyContinue', revision, title: record.title, stepSummary: record.stepSummary, diagnostics: record.diagnostics });
     const onRepositorySearch = (query: string, category?: string): void => window.jarvisVscodeApi.postMessage({ type: 'repositorySearch', repositoryId: model.repositoryIntelligence?.workspaceId, repositoryFingerprint: model.architecture?.snapshotKey, query, category, revision });
     const onRepositoryNavigate = (resultId: string): void => window.jarvisVscodeApi.postMessage({ type: 'repositoryNavigate', repositoryId: model.repositoryIntelligence?.workspaceId, repositoryFingerprint: model.architecture?.snapshotKey, resultId, revision });
-    root.render(<MissionTimeline {...model} onAction={onAction} onCodeReview={onCodeReview} onExportCodeReview={onExportCodeReview} onAnalyzeImpact={onAnalyzeImpact} onMemorySearch={onMemorySearch} onMemoryStateChange={onMemoryStateChange} onMemorySave={onMemorySave} onRepositorySearch={onRepositorySearch} onRepositoryNavigate={onRepositoryNavigate} />);
+    root.render(<MissionTimeline {...model} onAction={onAction} onCodeReview={onCodeReview} onHistoryContinue={onHistoryContinue} onMemorySearch={onMemorySearch} onMemoryStateChange={onMemoryStateChange} onMemorySave={onMemorySave} onMemoryUse={onMemoryUse} onRepositorySearch={onRepositorySearch} onRepositoryNavigate={onRepositoryNavigate} />);
   };
   render({ mission: null });
   document.addEventListener('keydown', (event) => {

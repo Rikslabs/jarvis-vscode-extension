@@ -7,9 +7,11 @@ export interface OllamaChatRequest {
   model: string;
   messages: OllamaMessage[];
   stream: boolean;
+  keep_alive?: string;
   options?: {
     temperature?: number;
     top_p?: number;
+    num_predict?: number;
   };
 }
 

@@ -58,6 +58,8 @@ export class OllamaNdjsonParser {
 }
 
 export class OllamaClient {
+  constructor(private readonly logger?: { readonly info: (message: string) => void }) {}
+
   private getBaseUrl(): string {
     const config = vscode.workspace.getConfiguration('jarvis');
     let url = config.get<string>('ollamaUrl', 'http://localhost:11434');
@@ -87,19 +89,35 @@ export class OllamaClient {
   async chat(
     messages: OllamaMessage[],
     onToken?: (token: string) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    requestOptions?: { readonly numPredict?: number }
   ): Promise<string> {
+    const started = Date.now();
+    const timing = (stage: string): void => this.logger?.info(`[ChatTiming] ${stage}: ${Date.now() - started} ms`);
+    timing('provider request started');
     const baseUrl = this.getBaseUrl();
     const model = this.getModel();
     const requestBody: OllamaChatRequest = {
       model,
       messages,
       stream: true,
+      keep_alive: '30m',
       options: {
         temperature: 0.3,
         top_p: 0.9,
+        ...(requestOptions?.numPredict ? { num_predict: requestOptions.numPredict } : {}),
       },
     };
+    const systemMessages = messages.filter((message) => message.role === 'system');
+    const systemPromptCharacters = systemMessages
+      .reduce((total, message) => total + message.content.length, 0);
+    const repositoryContextCharacters = systemMessages.slice(1)
+      .reduce((total, message) => total + message.content.length, 0);
+    const totalRequestCharacters = JSON.stringify(requestBody).length;
+    const duplicateSystemMessages = systemMessages.length - new Set(
+      systemMessages.map((message) => message.content)
+    ).size;
+    this.logger?.info(`[ChatRequest] model=${model} systemPromptChars=${systemPromptCharacters} repositoryContextChars=${repositoryContextCharacters} conversationHistoryMessages=${messages.filter((message) => message.role !== 'system').length} totalRequestChars=${totalRequestCharacters} approximateTokens=${Math.ceil(totalRequestCharacters / 4)} num_ctx=unset num_predict=${requestBody.options?.num_predict ?? 'unset'} temperature=0.3 top_p=0.9 keep_alive=30m stream=true tools=false schemas=false duplicateSystemMessages=${duplicateSystemMessages}`);
 
     const requestController = new AbortController();
     const timeout = setTimeout(() => requestController.abort(), 120000);
@@ -114,7 +132,7 @@ export class OllamaClient {
         body: JSON.stringify(requestBody),
         signal: requestController.signal,
       });
-
+      timing(`provider response received (HTTP ${response.status})`);
       if (!response.ok) {
         const errorText = await response.text();
         let errorMessage: string;
@@ -134,12 +152,21 @@ export class OllamaClient {
 
       const parser = new OllamaNdjsonParser();
       let fullContent = '';
+      let firstContentChunk = true;
       const consume = (records: OllamaChatResponse[]): void => {
         for (const record of records) {
           const token = record.message?.content;
-          if (!token) continue;
+          if (!token) {
+            if (record.done) timing('final NDJSON content chunk received');
+            continue;
+          }
+          if (firstContentChunk) {
+            firstContentChunk = false;
+            timing('first NDJSON content chunk received');
+          }
           fullContent += token;
           onToken?.(token);
+          if (record.done) timing('final NDJSON content chunk received');
         }
       };
 
@@ -153,7 +180,7 @@ export class OllamaClient {
       } finally {
         reader.releaseLock();
       }
-
+      timing('response parsed');
       return fullContent;
     } finally {
       clearTimeout(timeout);

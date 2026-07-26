@@ -142,3 +142,16 @@ test('renders the empty mission state', () => {
   assert.match(html, /No active mission/);
   assert.match(html, /Plan a mission to see its review/);
 });
+
+test('renders the persistent approval footer only while awaiting approval', () => {
+  const workspace = {
+    modelVersion: 1, approvalState: 'awaiting_approval', executionState: 'ready', historyOpen: false, deferred: false,
+    actions: { approve: { enabled: true, reason: '' }, reject: { enabled: true, reason: '' }, start: { enabled: false, reason: 'Approve first.' } },
+  };
+  const awaiting = render({ mission: mission(), review, workspace, availableActions: ['approve'], onAction: () => {} });
+  assert.match(awaiting, /mission-controls--approval/);
+  assert.match(awaiting, />Cancel</);
+  assert.match(awaiting, /Approve &amp; Execute/);
+  const running = render({ mission: mission(MissionStatus.Running), review, approved: true, workspace: { ...workspace, approvalState: 'approved', executionState: 'running' } });
+  assert.doesNotMatch(running, /mission-controls--approval/);
+});

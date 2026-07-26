@@ -117,10 +117,13 @@ Required JSON shape:
 {
   "summary": "Short mission summary",
   "risk": "low | medium | high",
-  "files": [{"path":"workspace-relative/path","action":"modify | create | delete","reason":"Why"}],
+  "files": [{"path":"workspace-relative/path","action":"modify","reason":"Why"}],
   "steps": ["Step 1"],
   "warnings": []
 }
+Each file action must be exactly one of: "modify", "create", or "delete".
+Do not use combined values such as "modify/create/delete" or "modify created delete", and do not put descriptions in the action field; put explanatory text in "reason".
+For analysis-only or read-only requests, return "files": [] and do not invent modification entries.
 Use workspace-relative paths. Include no more than 10 files.`).value;
   }
 

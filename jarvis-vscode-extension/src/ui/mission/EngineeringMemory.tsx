@@ -9,11 +9,12 @@ export interface EngineeringMemoryViewModel {
   readonly keyword?: string;
 }
 
-export function EngineeringMemory({ model, onSearch, onStateChange, onSave }: {
+export function EngineeringMemory({ model, onSearch, onStateChange, onSave, onUse }: {
   readonly model?: EngineeringMemoryViewModel;
   readonly onSearch?: (category: EngineeringMemoryCategory | undefined, keyword: string) => void;
   readonly onStateChange?: (id: string, state: 'active' | 'archived') => void;
   readonly onSave?: (category: 'architecture_decision' | 'preference', summary: string) => void;
+  readonly onUse?: (summary: string, intent: 'use' | 'plan' | 'act') => void;
 }): React.JSX.Element | null {
   const [category, setCategory] = useState<EngineeringMemoryCategory | ''>(model?.category ?? '');
   const [keyword, setKeyword] = useState(model?.keyword ?? '');
@@ -43,6 +44,9 @@ export function EngineeringMemory({ model, onSearch, onStateChange, onSave }: {
         <button className="button-secondary" onClick={() => onStateChange?.(entry.id, entry.state === 'archived' ? 'active' : 'archived')}>
           {entry.state === 'archived' ? 'Restore' : 'Archive'}
         </button>
+        <button className="button-secondary" onClick={() => onUse?.(entry.summary, 'use')}>Use</button>
+        <button className="button-secondary" onClick={() => onUse?.(entry.summary, 'plan')}>Plan</button>
+        <button className="button-secondary" onClick={() => onUse?.(entry.summary, 'act')}>Act</button>
       </li>)}
     </ol>}
   </section>;

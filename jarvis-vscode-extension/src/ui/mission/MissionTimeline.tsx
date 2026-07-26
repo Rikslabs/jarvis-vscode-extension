@@ -7,6 +7,7 @@ import type { EngineeringExecutionEventPhase } from '../../execution/Engineering
 import { ActivityConsole } from './ActivityConsole';
 import { MissionHistory } from './MissionHistory';
 import type { MissionHistoryRecord } from '../../services/MissionHistoryRepository';
+import type { MissionFindings } from '../../planner/domain/MissionFindings';
 import type { CodeReviewResult, RepositoryArchitectureGraph, RepositoryImpactAnalysis, RepositoryIntelligenceSnapshot } from '../../services/RepositoryIntelligenceService';
 import { RepositoryIntelligence } from './RepositoryIntelligence';
 import { SmartCodeReview } from './SmartCodeReview';
@@ -53,6 +54,7 @@ export interface MissionTimelineViewModel {
   readonly settings?: JarvisSettingsModel;
   readonly focusRequest?: { readonly target: 'mission_workspace' | 'repository_search' | 'mission_history' | 'engineering_memory'; readonly requestId: number };
   readonly recovery?: MissionRecoveryProjection;
+  readonly findings?: MissionFindings;
 }
 
 export type MissionTimelineAction = MissionWorkspaceAction | 'execute_next' | 'refresh_repository';
@@ -65,6 +67,8 @@ export interface MissionTimelineProps extends MissionTimelineViewModel {
   readonly onMemorySearch?: (category: EngineeringMemoryCategory | undefined, keyword: string) => void;
   readonly onMemoryStateChange?: (id: string, state: 'active' | 'archived') => void;
   readonly onMemorySave?: (category: 'architecture_decision' | 'preference', summary: string) => void;
+  readonly onMemoryUse?: (summary: string, intent: 'use' | 'plan' | 'act') => void;
+  readonly onHistoryContinue?: (record: MissionHistoryRecord) => void;
   readonly onRepositorySearch?: (query: string, category?: RepositorySearchCategory) => void;
   readonly onRepositoryNavigate?: (resultId: string) => void;
 }
@@ -95,6 +99,7 @@ export function MissionTimeline({
   settings,
   focusRequest,
   recovery,
+  findings,
   onAction,
   onCodeReview,
   onExportCodeReview,
@@ -102,6 +107,8 @@ export function MissionTimeline({
   onMemorySearch,
   onMemoryStateChange,
   onMemorySave,
+  onMemoryUse,
+  onHistoryContinue,
   onRepositorySearch,
   onRepositoryNavigate,
 }: MissionTimelineProps): React.JSX.Element {
@@ -134,32 +141,54 @@ export function MissionTimeline({
           <h2>No active mission</h2>
           <p>Plan a mission to see its review, execution steps, and diagnostics.</p>
         </section>
-        <RepositoryIntelligence snapshot={repositoryIntelligence} onRefresh={() => onAction?.('refresh_repository')} />
-        <SmartCodeReview snapshot={repositoryIntelligence} review={codeReview} onReview={onCodeReview} onExport={onExportCodeReview} />
-        <ArchitectureExplorer graph={architecture} onAnalyzeImpact={onAnalyzeImpact} />
-        <ImpactAnalysis analysis={impactAnalysis} />
-        <EngineeringMemory model={engineeringMemory} onSearch={onMemorySearch} onStateChange={onMemoryStateChange} onSave={onMemorySave} />
-        <RepositorySearch model={repositorySearch} repositoryId={repositoryIntelligence?.workspaceId} repositoryFingerprint={architecture?.snapshotKey} defaultCategory={settings?.defaultRepositorySearchCategory} onSearch={onRepositorySearch} onNavigate={onRepositoryNavigate} />
-        <MissionHistory records={missionHistory} />
+        <Indicator label={`Repository Intelligence — ${repositoryIntelligence ? repositoryIntelligence.contextQuality.toUpperCase() : 'IDLE'}`}>
+          <RepositoryIntelligence snapshot={repositoryIntelligence} onRefresh={() => onAction?.('refresh_repository')} />
+        </Indicator>
+        <Indicator label={`Smart Review — ${codeReview ? 'READY' : 'IDLE'}`}>
+          <SmartCodeReview snapshot={repositoryIntelligence} review={codeReview} onReview={onCodeReview} onExport={onExportCodeReview} />
+        </Indicator>
+        <Indicator label={`Architecture — ${architecture ? `${architecture.nodes.length} nodes` : 'IDLE'}`}>
+          <ArchitectureExplorer graph={architecture} onAnalyzeImpact={onAnalyzeImpact} />
+        </Indicator>
+        <Indicator label={`Impact Analysis — ${impactAnalysis ? 'READY' : 'IDLE'}`}>
+          <ImpactAnalysis analysis={impactAnalysis} />
+        </Indicator>
+        <Indicator label={`Memory — ${engineeringMemory ? `${engineeringMemory.entries.length} items` : 'IDLE'}`}>
+          <EngineeringMemory model={engineeringMemory} onSearch={onMemorySearch} onStateChange={onMemoryStateChange} onSave={onMemorySave} onUse={onMemoryUse} />
+        </Indicator>
+        <Indicator label={`Search — ${repositorySearch ? 'READY' : 'IDLE'}`}>
+          <RepositorySearch model={repositorySearch} repositoryId={repositoryIntelligence?.workspaceId} repositoryFingerprint={architecture?.snapshotKey} defaultCategory={settings?.defaultRepositorySearchCategory} onSearch={onRepositorySearch} onNavigate={onRepositoryNavigate} />
+        </Indicator>
+        <Indicator label={`History — ${missionHistory.length} records`}>
+          <MissionHistory records={missionHistory} onContinue={onHistoryContinue} />
+        </Indicator>
       </>
     );
   }
 
   const failed = mission.status === MissionStatus.Failed ||
     mission.steps.some((step) => step.status === MissionStepStatus.Failed);
+  const awaitingApproval = workspace?.approvalState === 'awaiting_approval';
   return (
     <section id="missionWorkspace" tabIndex={-1} className="mission-timeline" aria-label="Mission workspace">
       <WorkspaceNavigation activeTarget={focusRequest ? FOCUS_TARGET_IDS[focusRequest.target] : undefined} availability={{ repositorySearch: Boolean(repositoryIntelligence && architecture), missionHistory: missionHistory.length > 0, engineeringMemory: Boolean(engineeringMemory) }} />
+      <div className="mission-details">
       <RecoveryStatus recovery={recovery} />
       <header className="mission-header">
         <div>
           <p className="mission-eyebrow">MISSION CONTROL</p>
-          <h2>{mission.title}</h2>
+        <p className="mission-eyebrow">{mission.missionType === 'analysis' ? 'Analysis Mission' : 'Execution Mission'}</p>
+        <h2>{mission.title}</h2>
         </div>
         <span role="status" aria-live="polite" className={`mission-state mission-state--${failed ? 'failed' : state.key}`}>
           {failed ? 'Failed' : state.label}
         </span>
       </header>
+      {mission.missionType === 'analysis' && findings && <section className="mission-findings" aria-label="Mission findings">
+        <p className="mission-eyebrow">FINDINGS</p><h3>{findings.summary}</h3>
+        <ul>{findings.findings.map((finding, index) => <li key={`${mission.id}:finding:${index}`}><strong>{finding.title}</strong><p>{finding.detail}</p>{finding.severity && <small>{finding.severity}</small>}{finding.file && <small>{finding.file}{finding.line ? `:${finding.line}` : ''}</small>}</li>)}</ul>
+        {findings.recommendations && <><p className="mission-eyebrow">RECOMMENDATIONS</p><ul>{findings.recommendations.map((item) => <li key={item}>{item}</li>)}</ul></>}
+      </section>}
 
       <div className="mission-lifecycle" aria-label="Mission lifecycle">
         {LIFECYCLE.map((label, index) => (
@@ -231,19 +260,35 @@ export function MissionTimeline({
       </ol>
 
       <ActivityConsole entries={executionEvents} reducedMotion={settings?.reducedMotion} />
-      {(!workspace || workspace.historyOpen) && <MissionHistory records={missionHistory} />}
-      <RepositoryIntelligence snapshot={repositoryIntelligence} onRefresh={() => onAction?.('refresh_repository')} />
-      <SmartCodeReview snapshot={repositoryIntelligence} review={codeReview} onReview={onCodeReview} onExport={onExportCodeReview} />
-      <ArchitectureExplorer graph={architecture} onAnalyzeImpact={onAnalyzeImpact} />
-      <ImpactAnalysis analysis={impactAnalysis} />
-      <EngineeringMemory model={engineeringMemory} onSearch={onMemorySearch} onStateChange={onMemoryStateChange} onSave={onMemorySave} />
-      <RepositorySearch model={repositorySearch} repositoryId={repositoryIntelligence?.workspaceId} repositoryFingerprint={architecture?.snapshotKey} defaultCategory={settings?.defaultRepositorySearchCategory} onSearch={onRepositorySearch} onNavigate={onRepositoryNavigate} />
+      {(!workspace || workspace.historyOpen) && <MissionHistory records={missionHistory} onContinue={onHistoryContinue} />}
+      <Indicator label={`Repository Intelligence — ${repositoryIntelligence ? repositoryIntelligence.contextQuality.toUpperCase() : 'IDLE'}`}>
+        <RepositoryIntelligence snapshot={repositoryIntelligence} onRefresh={() => onAction?.('refresh_repository')} />
+      </Indicator>
+      <Indicator label={`Smart Review — ${codeReview ? 'READY' : 'IDLE'}`}>
+        <SmartCodeReview snapshot={repositoryIntelligence} review={codeReview} onReview={onCodeReview} onExport={onExportCodeReview} />
+      </Indicator>
+      <Indicator label={`Architecture — ${architecture ? `${architecture.nodes.length} nodes` : 'IDLE'}`}>
+        <ArchitectureExplorer graph={architecture} onAnalyzeImpact={onAnalyzeImpact} />
+      </Indicator>
+      <Indicator label={`Impact Analysis — ${impactAnalysis ? 'READY' : 'IDLE'}`}>
+        <ImpactAnalysis analysis={impactAnalysis} />
+      </Indicator>
+      <Indicator label={`Memory — ${engineeringMemory ? `${engineeringMemory.entries.length} items` : 'IDLE'}`}>
+          <EngineeringMemory model={engineeringMemory} onSearch={onMemorySearch} onStateChange={onMemoryStateChange} onSave={onMemorySave} onUse={onMemoryUse} />
+      </Indicator>
+      <Indicator label={`Search — ${repositorySearch ? 'READY' : 'IDLE'}`}>
+        <RepositorySearch model={repositorySearch} repositoryId={repositoryIntelligence?.workspaceId} repositoryFingerprint={architecture?.snapshotKey} defaultCategory={settings?.defaultRepositorySearchCategory} onSearch={onRepositorySearch} onNavigate={onRepositoryNavigate} />
+      </Indicator>
+      </div>
 
-      <footer className="mission-controls">
+      <footer className={`mission-controls ${awaitingApproval ? 'mission-controls--approval' : ''}`}>
         {actionFeedback && <p className={`mission-feedback mission-feedback--${actionFeedback.kind}`} role="status">{actionFeedback.message}</p>}
-        {!workspace ? <>
-          <button disabled={actionRunning || !availableActions.includes('approve')} onClick={() => onAction?.('approve')}>Approve Mission</button>
-          <button disabled={actionRunning || !availableActions.includes('execute_next')} onClick={() => onAction?.('execute_next')}>Execute Next Step</button>
+        {awaitingApproval ? <div className="mission-approval-actions" aria-label="Mission approval actions">
+          <button className="button-secondary" disabled={actionRunning || !Boolean(workspace.actions.reject?.enabled)} onClick={() => onAction?.('reject')}>Cancel</button>
+          <button disabled={actionRunning || !Boolean(workspace.actions.approve?.enabled)} onClick={() => onAction?.('approve')}>Approve &amp; Execute</button>
+        </div> : !workspace ? <>
+          <button disabled={actionRunning || !availableActions.includes('approve')} onClick={() => onAction?.('approve')}>{mission.missionType === 'analysis' ? 'Run Analysis' : 'Approve Mission'}</button>
+          <button disabled={actionRunning || !availableActions.includes('execute_next')} onClick={() => onAction?.('execute_next')}>{mission.missionType === 'analysis' ? 'Generate Findings' : 'Execute Next Step'}</button>
           <button className="button-secondary" disabled>Cancel Mission</button>
           <button className="button-secondary" disabled title="Retry will be available in a later stage">Retry</button>
         </> : <div className="mission-action-grid">
@@ -257,15 +302,45 @@ export function MissionTimeline({
             </div>;
           })}
         </div>}
-        {workspace?.finalResult && <section className="mission-final-result" aria-label="Final mission result">
-          <strong>Final result: {workspace.finalResult.status}</strong>
-          <p>{workspace.finalResult.summary}</p>
-          <span>{formatDuration(workspace.finalResult.durationMs)}</span>
-          {workspace.finalResult.diagnostics.map((diagnostic, index) => <code key={`final:${index}`}>{diagnostic}</code>)}
-        </section>}
+        {workspace?.finalResult && <MissionResultSummary mission={mission} result={workspace.finalResult} />}
       </footer>
     </section>
   );
+}
+
+function MissionResultSummary({
+  mission,
+  result,
+}: {
+  readonly mission: PlannedMission;
+  readonly result: NonNullable<MissionWorkspaceModel['finalResult']>;
+}): React.JSX.Element {
+  const failed = mission.status === MissionStatus.Failed || result.status === MissionStepStatus.Failed;
+  const verification = result.status === MissionStepStatus.Completed
+    ? 'Passed'
+    : result.status === MissionStepStatus.Failed ? 'Failed' : undefined;
+  const summary = result.summary.trim();
+  return <section className={`mission-result-summary ${failed ? 'mission-result-summary--failure' : 'mission-result-summary--success'}`} aria-label={failed ? 'Mission failed summary' : 'Mission complete summary'}>
+    <header className="mission-result-summary__header">
+      <span className="mission-result-summary__icon" aria-hidden="true">{failed ? '✕' : '✓'}</span>
+      <div><p className="mission-eyebrow">MISSION RESULT</p><h3>{failed ? 'Mission Failed' : 'Mission Complete'}</h3></div>
+    </header>
+    <div className="mission-result-summary__grid">
+      <div><span>Mission</span><strong>{mission.objective || mission.title}</strong></div>
+      <div><span>Status</span><strong>{failed ? 'Failed' : 'Completed Successfully'}</strong></div>
+      {result.durationMs > 0 && <div><span>Duration</span><strong>{formatDuration(result.durationMs)}</strong></div>}
+      {verification && <div><span>Verification</span><strong>{verification}</strong></div>}
+    </div>
+    {summary && <div className="mission-result-summary__body"><span>Summary</span><p>{summary}</p></div>}
+    {failed && result.diagnostics.length > 0 && <div className="mission-result-summary__body"><span>Failure details</span>{result.diagnostics.map((diagnostic, index) => <code key={`final:${index}`}>{diagnostic}</code>)}</div>}
+  </section>;
+}
+
+function Indicator({ label, children }: { readonly label: string; readonly children: React.ReactNode }): React.JSX.Element {
+  return <details className="mission-indicator">
+    <summary>{label}</summary>
+    <div className="mission-indicator-detail">{children}</div>
+  </details>;
 }
 
 function RecoveryStatus({ recovery }: { readonly recovery?: MissionRecoveryProjection }): React.JSX.Element | null {

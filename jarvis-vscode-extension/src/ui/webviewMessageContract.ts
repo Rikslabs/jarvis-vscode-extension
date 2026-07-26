@@ -10,10 +10,14 @@ export type HostToWebviewMessage =
   | { readonly type: 'streamComplete'; readonly message: ChatMessage }
   | { readonly type: 'streamError'; readonly error: string }
   | { readonly type: 'chatBusy'; readonly error: string }
+  | { readonly type: 'composerDraft'; readonly text: string; readonly sourceType?: 'manual' | 'history' | 'memory'; readonly sourceTitle?: string }
   | { readonly type: 'missionTimeline'; readonly revision: number; readonly model: MissionTimelineViewModel };
 
 export type WebviewToHostMessage =
   | { readonly type: 'sendMessage'; readonly text: string }
+  | { readonly type: 'composerMessage'; readonly mode: 'send' | 'plan' | 'act'; readonly text: string }
+  | { readonly type: 'engineeringMemoryUse'; readonly revision: number; readonly intent: 'use' | 'plan' | 'act'; readonly summary: string }
+  | { readonly type: 'historyContinue'; readonly revision: number; readonly title: string; readonly stepSummary: string; readonly diagnostics: readonly string[] }
   | { readonly type: 'newMission' }
   | { readonly type: 'checkHealth' }
   | { readonly type: 'missionTimelineAction'; readonly action: 'approve' | 'reject' | 'start' | 'pause' | 'resume' | 'cancel' | 'retry' | 'open_history' | 'execute_next' | 'refresh_repository'; readonly revision: number }
@@ -39,6 +43,9 @@ const WARNING_CODES = new Set(['HIGH_RISK', 'BROAD_REPOSITORY_IMPACT', 'PARTIAL_
 export function isWebviewToHostMessage(value: unknown): value is WebviewToHostMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
   if (value.type === 'sendMessage') return hasOnlyKeys(value, ['type', 'text']) && typeof value.text === 'string' && value.text.trim().length > 0 && value.text.length <= 100_000;
+  if (value.type === 'composerMessage') return hasOnlyKeys(value, ['type', 'mode', 'text']) && ['send', 'plan', 'act'].includes(String(value.mode)) && typeof value.text === 'string' && value.text.trim().length > 0 && value.text.length <= 100_000;
+  if (value.type === 'engineeringMemoryUse') return hasOnlyKeys(value, ['type', 'revision', 'intent', 'summary']) && validRevision(value.revision) && ['use', 'plan', 'act'].includes(String(value.intent)) && typeof value.summary === 'string' && value.summary.trim().length > 0 && value.summary.length <= 500;
+  if (value.type === 'historyContinue') return hasOnlyKeys(value, ['type', 'revision', 'title', 'stepSummary', 'diagnostics']) && validRevision(value.revision) && typeof value.title === 'string' && value.title.length > 0 && value.title.length <= 160 && typeof value.stepSummary === 'string' && value.stepSummary.length <= 500 && Array.isArray(value.diagnostics) && value.diagnostics.length <= 20 && value.diagnostics.every((item) => typeof item === 'string' && item.length <= 500);
   if (value.type === 'newMission' || value.type === 'checkHealth') return hasOnlyKeys(value, ['type']);
   if (value.type === 'missionTimelineAction') return hasOnlyKeys(value, ['type', 'action', 'revision']) &&
     ['approve', 'reject', 'start', 'pause', 'resume', 'cancel', 'retry', 'open_history', 'execute_next', 'refresh_repository'].includes(String(value.action)) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 0;
@@ -67,6 +74,7 @@ export function isHostToWebviewMessage(value: unknown): value is HostToWebviewMe
     case 'streamComplete': return hasOnlyKeys(value, ['type', 'message']) && isChatMessage(value.message);
     case 'streamError':
     case 'chatBusy': return hasOnlyKeys(value, ['type', 'error']) && typeof value.error === 'string';
+    case 'composerDraft': return hasOnlyKeys(value, ['type', 'text', 'sourceType', 'sourceTitle']) && typeof value.text === 'string' && value.text.length <= 600 && (value.sourceType === undefined || ['manual', 'history', 'memory'].includes(String(value.sourceType))) && (value.sourceTitle === undefined || (typeof value.sourceTitle === 'string' && value.sourceTitle.length <= 160));
     case 'missionTimeline':
       return hasOnlyKeys(value, ['type', 'revision', 'model']) &&
         Number.isSafeInteger(value.revision) && (value.revision as number) >= 0 && isTimelineModel(value.model);
@@ -241,7 +249,9 @@ function isExecutionEvents(value: unknown): boolean {
 }
 
 export function isMission(value: unknown): value is import('../planner/MissionAnalysis').PlannedMission {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'title', 'objective', 'createdAt', 'updatedAt', 'status', 'steps', 'currentStepId', 'metadata', 'analysis'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['id', 'title', 'objective', 'missionType', 'findings', 'createdAt', 'updatedAt', 'status', 'steps', 'currentStepId', 'metadata', 'analysis'])) return false;
+  if (value.missionType !== undefined && !['analysis', 'execution'].includes(String(value.missionType))) return false;
+  if (value.findings !== undefined && (!isRecord(value.findings) || typeof value.findings.summary !== 'string' || value.findings.summary.length > 500 || !Array.isArray(value.findings.findings) || value.findings.findings.length > 50)) return false;
   if (![value.id, value.title, value.objective, value.createdAt, value.updatedAt].every((item) => typeof item === 'string')) return false;
   if (typeof value.status !== 'string' || !MISSION_STATUSES.has(value.status) || !Array.isArray(value.steps) || value.steps.length > 100 || !value.steps.every(isStep)) return false;
   if (value.currentStepId !== null && typeof value.currentStepId !== 'string') return false;

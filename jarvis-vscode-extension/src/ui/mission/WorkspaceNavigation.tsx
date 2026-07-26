@@ -17,6 +17,7 @@ export function WorkspaceNavigation({ availability, activeTarget }: {
   const activate = (id: string): void => {
     const target = document.getElementById(id);
     if (!target) return;
+    target.closest('details')?.setAttribute('open', '');
     setSelected(id);
     target.focus();
   };

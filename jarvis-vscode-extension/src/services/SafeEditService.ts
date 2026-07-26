@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { OllamaClient } from '../ollamaClient';
 import { EditProposal, MissionPlan } from '../types/mission';
 import { PromptSecurityService } from '../security/PromptSecurityService';
+import type { EditorRevealService } from './EditorRevealService';
 
 const MAX_TEXT_FILE_BYTES = 1_000_000;
 const IGNORED_SEGMENTS = new Set([
@@ -53,7 +54,8 @@ export class SafeEditService implements vscode.Disposable {
     private readonly client: OllamaClient,
     private readonly workspaceRoot: vscode.Uri,
     private readonly activeTargetPath: string | null,
-    private readonly promptSecurity = new PromptSecurityService()
+    private readonly promptSecurity = new PromptSecurityService(),
+    private readonly editorReveal?: EditorRevealService
   ) {
     this.previewRegistration = vscode.workspace.registerTextDocumentContentProvider(
       SafeEditService.previewScheme,
@@ -200,6 +202,7 @@ export class SafeEditService implements vscode.Disposable {
     const edit = new vscode.WorkspaceEdit();
     for (const proposal of proposals) {
       const uri = this.validateRelativePath(proposal.path, userRequest);
+      await this.editorReveal?.before(proposal.path, proposal.originalContent);
       if (proposal.action === 'create') {
         edit.createFile(uri, { ignoreIfExists: false, overwrite: false });
         edit.insert(uri, new vscode.Position(0, 0), proposal.proposedContent);
@@ -219,6 +222,9 @@ export class SafeEditService implements vscode.Disposable {
 
     if (!(await vscode.workspace.applyEdit(edit))) {
       throw new Error('VS Code rejected the WorkspaceEdit; no changes were applied.');
+    }
+    for (const proposal of proposals) {
+      await this.editorReveal?.after(proposal.path, proposal.proposedContent);
     }
   }
 

@@ -8,7 +8,7 @@ Module._load = function(request, parent, isMain) {
   if (request === 'vscode') return vscode;
   return originalLoad.call(this, request, parent, isMain);
 };
-const { JarvisChatProvider } = require('../out/JarvisChatProvider');
+const { JarvisChatProvider, isCasualChatRequest } = require('../out/JarvisChatProvider');
 const { PromptSecurityService } = require('../out/security/PromptSecurityService');
 Module._load = originalLoad;
 
@@ -16,9 +16,9 @@ class ControlledClient {
   constructor() { this.calls = []; this.healthy = true; }
   async getSystemPrompt() { return 'System'; }
   async checkHealth() { return this.healthy; }
-  chat(messages, onToken, signal) {
+  chat(messages, onToken, signal, requestOptions) {
     return new Promise((resolve, reject) => {
-      const call = { messages, onToken, signal, resolve, reject };
+      const call = { messages, onToken, signal, requestOptions, resolve, reject };
       this.calls.push(call);
       if (signal.aborted) {
         reject(new Error('aborted'));
@@ -33,6 +33,12 @@ class ControlledClient {
     call.resolve(tokens.join(''));
   }
 }
+
+test('classifies only explicit short greetings as casual chat', () => {
+  assert.equal(isCasualChatRequest('Hey Jarvis'), true);
+  assert.equal(isCasualChatRequest('What can you do?'), true);
+  assert.equal(isCasualChatRequest('Explain src/extension.ts'), false);
+});
 
 function harness() {
   const client = new ControlledClient();
@@ -104,4 +110,83 @@ test('disposed provider aborts ownership and ignores subsequent prompts', async 
   assert.equal(client.calls.length, 1);
   assert.equal(client.calls[0].signal.aborted, true);
   assert.equal(posted.length, count);
+});
+
+test('engineering mission callback is optional and dormant while chat remains conversational', async () => {
+  const { client, provider } = harness();
+  let planned = 0;
+  provider.setPlanEngineeringMissionHandler(async () => {
+    planned += 1;
+    return 'planned';
+  });
+
+  const response = provider.sendPrompt('Tell me about your capabilities.');
+  await waitForCalls(client, 1);
+  client.complete(0, ['chat response']);
+  await response;
+
+  assert.equal(client.calls.length, 1);
+  assert.equal(planned, 0);
+  assert.equal(provider._messages.at(-1).content, 'chat response');
+});
+
+test('provider works without an engineering mission callback', async () => {
+  const { client, provider } = harness();
+  const response = provider.sendPrompt('Hello JARVIS');
+  await waitForCalls(client, 1);
+  client.complete(0, ['hello']);
+  await response;
+  assert.equal(client.calls.length, 1);
+  assert.equal(provider._messages.at(-1).content, 'hello');
+});
+
+test('engineering requests invoke the callback without invoking chat or execution', async () => {
+  const { client, provider, posted } = harness();
+  const requests = [];
+  provider.setPlanEngineeringMissionHandler(async (request) => {
+    requests.push(request);
+    return 'planned';
+  });
+
+  await provider.sendPrompt('Analyze this repository and identify its main entry points. Do not modify any files.');
+
+  assert.equal(client.calls.length, 0);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /Analyze this repository/);
+  assert.equal(provider._messages.at(-1).content, 'Mission planned. Review it in Mission Control.');
+  assert.equal(posted.some((item) => item.type === 'streamError'), false);
+  assert.equal(provider._activeRequest, undefined);
+});
+
+test('greetings and programming questions continue through Ollama chat', async () => {
+  const cases = ['Hello JARVIS', 'How does dependency injection work in TypeScript?'];
+  for (const prompt of cases) {
+    const { client, provider } = harness();
+    let planned = 0;
+    provider.setPlanEngineeringMissionHandler(async () => { planned += 1; return 'planned'; });
+    const response = provider.sendPrompt(prompt);
+    await waitForCalls(client, 1);
+    client.complete(0, ['chat']);
+    await response;
+    assert.equal(client.calls.length, 1);
+    assert.equal(planned, 0);
+  }
+});
+
+test('sanitized engineering request reaches the callback and planning failure is safe', async () => {
+  const { client, provider, posted } = harness();
+  let request;
+  provider.setPlanEngineeringMissionHandler(async (value) => {
+    request = value;
+    throw new Error('planner failure');
+  });
+
+  await provider.sendPrompt('  Analyze this repository\r\n\r\nDo not modify any files.  ');
+
+  assert.match(request, /Analyze this repository/);
+  assert.match(request, /Do not modify any files/);
+  assert.doesNotMatch(request, /<script>/i);
+  assert.equal(client.calls.length, 0);
+  assert.equal(posted.filter((item) => item.type === 'streamError').length, 1);
+  assert.equal(provider._activeRequest, undefined);
 });

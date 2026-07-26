@@ -747,6 +747,7 @@ function toRecoveryMission(mission: PlannedMission): PlannedMission {
   const analysis = mission.analysis;
   return {
     ...mission,
+    missionType: mission.missionType ?? 'execution',
     title: sanitizeRecoveryText(mission.title, 200),
     objective: '',
     metadata: {},
