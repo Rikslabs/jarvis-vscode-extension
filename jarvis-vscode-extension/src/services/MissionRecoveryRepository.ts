@@ -14,6 +14,7 @@ export const MISSION_RECOVERY_MAX_BYTES = 64 * 1024;
 export const MISSION_RECOVERY_EVENT_LIMIT = 20;
 export const MISSION_RECOVERY_RESULT_LIMIT = 100;
 export const MISSION_RECOVERY_ATTEMPT_LIMIT = 3;
+export const MISSION_RECOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface MissionRecoveryCheckpoint {
   readonly checkpointId: string;
@@ -32,7 +33,7 @@ export interface MissionRecoveryCheckpoint {
 export type MissionRecoveryReadResult =
   | { readonly kind: 'none' }
   | { readonly kind: 'valid'; readonly checkpoint: MissionRecoveryCheckpoint }
-  | { readonly kind: 'invalid'; readonly reason: 'corrupt' | 'oversized' | 'unsupported' | 'unavailable' };
+  | { readonly kind: 'invalid'; readonly reason: 'corrupt' | 'expired' | 'oversized' | 'unsupported' | 'unavailable' };
 
 export interface MissionRecoveryProjection {
   readonly modelVersion: 1;
@@ -78,6 +79,11 @@ export class VsCodeMissionRecoveryRepository implements MissionRecoveryStore {
     }
     const record = readPersistedRecord(raw, RECOVERY_PERSISTENCE, this.clock.now());
     if (!record) { this.readState = 'invalid'; return { kind: 'invalid', reason: 'corrupt' }; }
+    if (this.clock.now() - record.updatedAt > MISSION_RECOVERY_MAX_AGE_MS) {
+      this.readState = 'invalid';
+      void this.storage.update(MISSION_RECOVERY_STORAGE_KEY, undefined).then(undefined, () => undefined);
+      return { kind: 'invalid', reason: 'expired' };
+    }
     this.persisted = record;
     this.readState = 'valid';
     return { kind: 'valid', checkpoint: record.payload };

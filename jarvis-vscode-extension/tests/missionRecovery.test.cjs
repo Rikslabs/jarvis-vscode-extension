@@ -3,6 +3,7 @@ const test = require('node:test');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const {
+  MISSION_RECOVERY_MAX_AGE_MS,
   MISSION_RECOVERY_MAX_BYTES,
   MISSION_RECOVERY_STORAGE_KEY,
   VsCodeMissionRecoveryRepository,
@@ -173,6 +174,16 @@ test('recovery storage uses the fixed key and rejects oversized data without par
   const storage = new MemoryMemento('x'.repeat(MISSION_RECOVERY_MAX_BYTES + 1));
   assert.deepEqual(new VsCodeMissionRecoveryRepository(storage).read(), { kind: 'invalid', reason: 'oversized' });
   assert.equal(MISSION_RECOVERY_STORAGE_KEY, 'jarvis.missionRecovery');
+});
+
+test('expires stale recovery snapshots without restoring them', async () => {
+  const storage = new MemoryMemento();
+  const first = createHarness(storage);
+  await first.bridge.handle({ action: 'approve', revision: first.bridge.currentRevision });
+  const recovery = new VsCodeMissionRecoveryRepository(storage, { now: () => MISSION_RECOVERY_MAX_AGE_MS + 11 });
+  assert.deepEqual(recovery.read(), { kind: 'invalid', reason: 'expired' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(storage.value, undefined);
 });
 
 test('controller publication failure is contained without changing the host revision or execution state', () => {
