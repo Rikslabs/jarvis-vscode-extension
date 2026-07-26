@@ -34,13 +34,30 @@ export class RepositoryIntelligenceController {
 
   private async performRefresh(): Promise<void> {
     const generation = ++this.generation;
+    const hasValidSnapshot = this.current !== undefined && ['ready', 'partial', 'stale'].includes(this.current.state);
     this.currentReview = undefined;
     this.host.publishCodeReview(undefined);
-    this.currentArchitecture = undefined;
+    if (!hasValidSnapshot) this.currentArchitecture = undefined;
     this.host.publishImpactAnalysis(undefined);
-    this.host.publishRepositoryIntelligence(this.intelligence.loading(this.current?.workspaceId ?? 'workspace'));
+    if (!hasValidSnapshot) {
+      this.host.publishRepositoryIntelligence(this.intelligence.loading(this.current?.workspaceId ?? 'workspace'));
+    }
     const snapshot = await this.intelligence.analyze();
     if (generation !== this.generation) return;
+    // Guard: do not replace a valid non-empty snapshot with an empty result
+    // from a transient refresh while the same workspace remains active.
+    // This prevents the UI from clearing when the webview is recreated
+    // or when a temporary initialization race produces an empty snapshot.
+    if (
+      this.current &&
+      this.current.state !== 'empty' &&
+      this.current.state !== 'loading' &&
+      this.current.state !== 'failed' &&
+      snapshot.state === 'empty' &&
+      this.current.workspaceId === snapshot.workspaceId
+    ) {
+      return;
+    }
     this.current = snapshot;
     const cacheKey = `${snapshot.workspaceId}:${snapshot.generatedAt}`;
     const architecture = this.architectures.get(cacheKey) ?? this.intelligence.architecture(snapshot);

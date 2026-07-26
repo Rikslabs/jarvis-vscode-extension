@@ -127,9 +127,12 @@ export class RepositoryIntelligenceService {
 
   async analyze(): Promise<RepositoryIntelligenceSnapshot> {
     try {
-      return this.build(await this.source.getPlanningContext());
+      const context = await this.source.getPlanningContext();
+      const snapshot = this.build(context);
+      return snapshot;
     } catch {
-      return this.base('workspace-unavailable', 'failed', 'failed', ['Repository intelligence could not be refreshed.']);
+      const snapshot = this.base('workspace-unavailable', 'failed', 'failed', ['Repository intelligence could not be refreshed.']);
+      return snapshot;
     }
   }
 

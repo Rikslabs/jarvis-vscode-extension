@@ -29,6 +29,7 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
   private _impactAnalysisHandler?: (revision: number, nodeId: string) => Promise<void> | void;
   private _engineeringMemoryHandler?: (request: EngineeringMemoryRequest) => Promise<void> | void;
   private _repositorySearchHandler?: (request: RepositorySearchRequest) => Promise<void> | void;
+  private _webviewReadyHandler?: () => void;
   private _disposed = false;
   private _viewGeneration = 0;
 
@@ -135,6 +136,10 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     this._repositorySearchHandler = handler;
   }
 
+  public setWebviewReadyHandler(handler: () => void): void {
+    this._webviewReadyHandler = handler;
+  }
+
   public resolveWebviewView(
     webviewView: vscode.WebviewView,
     _context: vscode.WebviewViewResolveContext,
@@ -150,10 +155,18 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
       }
     });
 
+    webviewView.onDidChangeVisibility?.(() => {
+      if (this._disposed) return;
+      if (webviewView.visible && this._retainedTimeline) {
+        this._postMessage(this._retainedTimeline);
+      }
+    });
+
     webviewView.webview.options = {
       enableScripts: true,
+      ...{ retainContextWhenHidden: true },
       localResourceRoots: [vscode.Uri.joinPath(this._extensionUri, 'media')],
-    };
+    } as vscode.WebviewOptions;
 
     webviewView.webview.html = this._getHtmlContent(webviewView.webview);
 
@@ -205,6 +218,9 @@ export class JarvisChatProvider implements vscode.WebviewViewProvider, vscode.Di
     });
 
     if (this._retainedTimeline) this._postMessage(this._retainedTimeline);
+
+    // Notify the bridge that the webview is ready so it can republish
+    this._webviewReadyHandler?.();
 
     // Initial health check
     this._checkHealthAndUpdateStatus();
