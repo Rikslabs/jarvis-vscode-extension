@@ -92,6 +92,14 @@ function activateJarvis(context: vscode.ExtensionContext): void {
   );
   provider.setImpactAnalysisHandler((revision, nodeId) => repositoryIntelligence.analyzeImpact(revision, nodeId));
   provider.setEngineeringMemoryHandler((request) => actionBridge.handleMemory(request));
+  provider.setWebviewReadyHandler(() => {
+    // Republish the cached model when the webview is recreated/restored.
+    // The bridge retains the latest valid snapshot in its model.
+    // republish() triggers publish() which calls host.showMissionTimeline()
+    // with the cached model, republishing repository intelligence,
+    // architecture graph, and all other retained state to the webview.
+    actionBridge.republish();
+  });
   const repositorySearch = new RepositorySearchController(actionBridge, new RepositorySearchService(), new VsCodeRepositoryNavigator());
   provider.setRepositorySearchHandler((request) => repositorySearch.handle(request));
   void repositoryIntelligence.refresh();
@@ -108,7 +116,6 @@ function activateJarvis(context: vscode.ExtensionContext): void {
       actionBridge.workspaceTransition();
       void repositoryIntelligence.workspaceChanged();
     }),
-    vscode.window.onDidChangeActiveTextEditor?.(() => void repositoryIntelligence.workspaceChanged()),
   ].filter((item): item is vscode.Disposable => Boolean(item));
   context.subscriptions.push(...repositorySubscriptions);
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {

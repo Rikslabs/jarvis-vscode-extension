@@ -472,6 +472,11 @@ export class MissionActionBridge {
 
   get currentRevision(): number { return this.publishedRevision; }
 
+  /** Republish the current cached model to the host. Used when the webview is recreated or becomes visible. */
+  republish(): void {
+    this.publish();
+  }
+
   dispose(): void {
     this.workspaceValid = false;
     this.approved = undefined;
