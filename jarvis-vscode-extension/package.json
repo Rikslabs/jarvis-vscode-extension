@@ -2,7 +2,7 @@
   "name": "jarvis-vscode-extension",
   "displayName": "NightCode JARVIS",
   "description": "Local-first engineering missions, repository intelligence, review, and recovery for VS Code.",
-  "version": "0.6.0",
+  "version": "1.0.0",
   "publisher": "NightCode",
   "license": "MIT",
   "engines": {
@@ -176,7 +176,17 @@
         },
         "jarvis.defaultRepositorySearchCategory": {
           "type": "string",
-          "enum": ["all", "module", "file", "layer", "entry", "test", "review", "memory", "history"],
+          "enum": [
+            "all",
+            "module",
+            "file",
+            "layer",
+            "entry",
+            "test",
+            "review",
+            "memory",
+            "history"
+          ],
           "default": "all",
           "description": "Default category for repository search"
         },
